@@ -1136,4 +1136,89 @@ export const CRM_TOOLS: ToolDef[] = [
       return { ok: true, count: rows.length, payment_links: rows };
     },
   },
+  {
+    name: 'get_invoice_overview',
+    description: 'Resumen de cobranza/facturas: cuánto te deben (saldo pendiente), facturas vencidas (monto y cantidad), cobrado en el período, y conteo por estado. Úsalo para "¿cuánto me deben?", "¿cómo va la cobranza?", "resumen de facturas". Los montos van agrupados por moneda.',
+    parameters: { type: 'object', properties: { period: { type: 'string', description: 'Período para lo COBRADO: today, week, month (default) o all.' } }, required: [] },
+    handler: async (ctx, args) => {
+      const { period, since } = periodSince(args.period, 'month');
+      const paidWhere = since ? `AND paid_at >= ${since}` : '';
+      const q = (sql: string): Promise<any[]> => ctx.db.query(sql, [ctx.tenantId]).catch(() => []);
+      const [outstanding, overdue, collected, byStatus] = await Promise.all([
+        q(`SELECT currency, COUNT(*)::int count, ROUND(SUM(total_minor-amount_paid_minor)/100.0,2) amount
+             FROM invoices WHERE tenant_id=$1 AND financial_status IN ('issued','partially_paid') GROUP BY currency`),
+        q(`SELECT currency, COUNT(*)::int count, ROUND(SUM(total_minor-amount_paid_minor)/100.0,2) amount
+             FROM invoices WHERE tenant_id=$1 AND financial_status IN ('issued','partially_paid')
+               AND due_date IS NOT NULL AND due_date::date < current_date GROUP BY currency`),
+        q(`SELECT currency, COUNT(*)::int count, ROUND(SUM(amount_paid_minor)/100.0,2) amount
+             FROM invoices WHERE tenant_id=$1 AND financial_status='paid' ${paidWhere} GROUP BY currency`),
+        q(`SELECT financial_status status, COUNT(*)::int count FROM invoices WHERE tenant_id=$1 GROUP BY financial_status`),
+      ]);
+      return { ok: true, period, outstanding, overdue, collected_in_period: collected, by_status: byStatus };
+    },
+  },
+  {
+    name: 'list_overdue_invoices',
+    description: 'Lista las facturas VENCIDAS e impagas (saldo pendiente y vencimiento ya pasado), con el cliente, su teléfono, el saldo, los días de atraso y si tiene recordatorios silenciados. Úsalo para "¿quién me debe?", "facturas vencidas", "morosos".',
+    parameters: { type: 'object', properties: { limit: { type: 'number', description: 'Máximo a devolver (default 15, máx 50).' } }, required: [] },
+    handler: async (ctx, args) => {
+      const lim = Math.min(Math.max(Number(args.limit) || 15, 1), 50);
+      const rows = await ctx.db.query(
+        `SELECT i.number, i.currency, ROUND((i.total_minor-i.amount_paid_minor)/100.0,2) balance,
+                i.due_date::date due_date, (current_date - i.due_date::date) days_overdue,
+                i.reminders_muted, i.source, c.full_name AS contact, c.phone
+           FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id
+          WHERE i.tenant_id=$1 AND i.financial_status IN ('issued','partially_paid')
+            AND i.due_date IS NOT NULL AND i.due_date::date < current_date
+          ORDER BY i.due_date ASC LIMIT ${lim}`,
+        [ctx.tenantId],
+      );
+      return { ok: true, count: rows.length, overdue_invoices: rows };
+    },
+  },
+  {
+    name: 'list_invoices',
+    description: 'Lista facturas con filtros. Úsalo para "facturas de Juan", "facturas pendientes/pagadas", "últimas facturas". status: issued (emitida/pendiente), partially_paid (pago parcial), paid (pagada), void (anulada), draft (borrador). contact: nombre/teléfono/email del cliente.',
+    parameters: { type: 'object', properties: {
+      status: { type: 'string', description: 'issued|partially_paid|paid|void|draft (opcional)' },
+      contact: { type: 'string', description: 'Nombre/teléfono/email del cliente (opcional)' },
+      limit: { type: 'number', description: 'Máximo (default 15, máx 50).' },
+    }, required: [] },
+    handler: async (ctx, args) => {
+      const lim = Math.min(Math.max(Number(args.limit) || 15, 1), 50);
+      const params: any[] = [ctx.tenantId]; let where = 'i.tenant_id=$1';
+      const st = String(args.status ?? '').trim().toLowerCase();
+      if (['issued', 'partially_paid', 'paid', 'void', 'draft'].includes(st)) { params.push(st); where += ` AND i.financial_status=$${params.length}`; }
+      const cq = String(args.contact ?? '').trim();
+      if (cq) { params.push(`%${cq}%`); where += ` AND (c.full_name ILIKE $${params.length} OR c.phone ILIKE $${params.length} OR c.email ILIKE $${params.length})`; }
+      const rows = await ctx.db.query(
+        `SELECT i.number, i.financial_status status, i.currency,
+                ROUND(i.total_minor/100.0,2) total, ROUND((i.total_minor-i.amount_paid_minor)/100.0,2) balance,
+                i.due_date::date due_date, i.source, c.full_name AS contact
+           FROM invoices i LEFT JOIN contacts c ON c.id=i.contact_id
+          WHERE ${where} ORDER BY i.created_at DESC LIMIT ${lim}`,
+        params,
+      );
+      return { ok: true, count: rows.length, invoices: rows };
+    },
+  },
+  {
+    name: 'set_invoice_reminders',
+    description: 'Silencia o reactiva los recordatorios de cobro de una factura (por su número). mute=true silencia (deja de perseguir el cobro), mute=false reactiva. Úsalo para "no le mandes más recordatorios a la factura X", "vuelve a activar los recordatorios de X".',
+    parameters: { type: 'object', properties: {
+      number: { type: 'string', description: 'Número de la factura, ej. INV-2026-0001' },
+      mute: { type: 'boolean', description: 'true = silenciar, false = reactivar' },
+    }, required: ['number', 'mute'] },
+    handler: async (ctx, args) => {
+      const num = String(args.number ?? '').trim();
+      if (!num) return { ok: false, error: 'Falta el número de la factura' };
+      const res: any = await ctx.db.query(
+        `UPDATE invoices SET reminders_muted=$3, updated_at=NOW() WHERE tenant_id=$1 AND number=$2 RETURNING number, reminders_muted`,
+        [ctx.tenantId, num, !!args.mute],
+      );
+      const rows = Array.isArray(res?.[0]) ? res[0] : res; // TypeORM pg: UPDATE…RETURNING → [rows,count]
+      if (!rows?.length) return { ok: false, error: `No encontré la factura ${num}` };
+      return { ok: true, invoice: rows[0] };
+    },
+  },
 ];
