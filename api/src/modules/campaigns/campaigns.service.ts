@@ -248,6 +248,93 @@ export class CampaignsService {
     return this.db.query(sql, params);
   }
 
+  // ── Analytics ─────────────────────────────────────────────────────────────────
+
+  /**
+   * Honest campaign funnel built only from data we actually record:
+   *  - audience      total recipients resolved (individuals + all contacts in target lists)
+   *  - sent/failed/pending  real per-recipient status from campaign_contacts
+   *  - replied       distinct recipients who sent an inbound message AFTER we sent to them
+   * We deliberately do NOT fabricate delivered/opened/clicked — those are not wired yet
+   * (they'd need WhatsApp Cloud status webhooks / email open-pixel + link tracking).
+   */
+  async getStats(campaignId: string, tenantId: string) {
+    const campaign = await this.findOne(campaignId, tenantId);
+
+    // Full resolved audience (individuals + list members), de-duplicated
+    const [{ audience }] = await this.db.query(
+      `SELECT COUNT(*) AS audience FROM (
+         SELECT clc.contact_id
+         FROM campaign_targets ct
+         JOIN contact_list_contacts clc ON clc.list_id = ct.contact_list_id
+         JOIN contacts c ON c.id = clc.contact_id AND c.tenant_id = $2
+         WHERE ct.campaign_id = $1
+         UNION
+         SELECT cc.contact_id
+         FROM campaign_contacts cc
+         WHERE cc.campaign_id = $1
+       ) AS a`,
+      [campaignId, tenantId],
+    );
+
+    // Tracked per-recipient status
+    const statusRows = await this.db.query(
+      `SELECT status, COUNT(*) AS n FROM campaign_contacts WHERE campaign_id = $1 GROUP BY status`,
+      [campaignId],
+    );
+    const byStatus: Record<string, number> = {};
+    for (const r of statusRows) byStatus[r.status] = parseInt(r.n, 10);
+    const sent = byStatus['sent'] ?? 0;
+    const failed = byStatus['failed'] ?? 0;
+    const trackedPending = byStatus['pending'] ?? 0;
+
+    // List contacts not yet tracked in campaign_contacts are still pending
+    const [{ untracked }] = await this.db.query(
+      `SELECT COUNT(DISTINCT clc.contact_id) AS untracked
+       FROM campaign_targets ct
+       JOIN contact_list_contacts clc ON clc.list_id = ct.contact_list_id
+       WHERE ct.campaign_id = $1
+         AND clc.contact_id NOT IN (SELECT contact_id FROM campaign_contacts WHERE campaign_id = $1)`,
+      [campaignId],
+    );
+    const pending = trackedPending + parseInt(untracked, 10);
+
+    // Replies: distinct recipients who sent an inbound message after we sent to them
+    const [{ replied }] = await this.db.query(
+      `SELECT COUNT(DISTINCT cc.contact_id) AS replied
+       FROM campaign_contacts cc
+       JOIN conversations cv ON cv.contact_id = cc.contact_id AND cv.tenant_id = $2
+       JOIN messages m ON m.conversation_id = cv.id
+       WHERE cc.campaign_id = $1 AND cc.status = 'sent' AND cc.sent_at IS NOT NULL
+         AND m.direction = 'inbound' AND m.created_at > cc.sent_at`,
+      [campaignId, tenantId],
+    );
+    const repliedCount = parseInt(replied, 10);
+
+    const sentTotal = sent; // delivered attempts we actually fired
+    const replyRate = sentTotal > 0 ? Math.round((repliedCount / sentTotal) * 1000) / 10 : 0;
+
+    return {
+      campaignId,
+      status: campaign.status,
+      type: (campaign as any).type ?? null,
+      startedAt: (campaign as any).startedAt ?? (campaign as any).started_at ?? null,
+      completedAt: (campaign as any).completedAt ?? (campaign as any).completed_at ?? null,
+      audience: parseInt(audience, 10),
+      sent,
+      failed,
+      pending,
+      replied: repliedCount,
+      replyRate, // % of sent that replied
+      // Not tracked yet — surfaced so the UI can show "no disponible" instead of a fake 0
+      tracking: {
+        delivered: false,
+        opened: false,
+        clicked: false,
+      },
+    };
+  }
+
   // ── Status transitions ────────────────────────────────────────────────────────
 
   async launch(id: string, tenantId: string) {

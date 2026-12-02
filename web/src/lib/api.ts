@@ -951,6 +951,25 @@ export interface CampaignContactRow {
   phone?: string;
 }
 
+export interface CampaignStats {
+  campaignId: string;
+  status: string;
+  type: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  audience: number;
+  sent: number;
+  failed: number;
+  pending: number;
+  replied: number;
+  replyRate: number;
+  tracking: { delivered: boolean; opened: boolean; clicked: boolean };
+}
+export const getCampaignStats = (id: string) => apiGet<CampaignStats>(`/campaigns/${id}/stats`);
+// Draft a campaign message with the tenant's brand voice (reuses the content engine).
+export const draftCampaignMessage = (data: { title: string; channel: string; keywords?: string; tone?: string }) =>
+  apiPost<{ body: string; aiGenerated: boolean; promptName?: string }>('/content/generate', data);
+
 export const getCampaigns = () => apiGet<Campaign[]>('/campaigns');
 export const getCampaign = (id: string) => apiGet<Campaign>(`/campaigns/${id}`);
 export const createCampaign = (data: Partial<Campaign>) => apiPost<Campaign>('/campaigns', data);

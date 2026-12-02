@@ -7,6 +7,7 @@ import {
   clearCampaignContacts, removeCampaignContact, launchCampaign, pauseCampaign,
   getCampaignTargetLists, addCampaignTargetList, removeCampaignTargetList,
   getContactLists, getSchedules, getTags, getQueues, getInboxes, getCallBots,
+  getCampaignStats, type CampaignStats, draftCampaignMessage,
   Campaign, CampaignContactRow, ContactList, Schedule, Tag, type Queue, type Inbox, type CallBot,
 } from '@/lib/api';
 import { useLangCtx } from '@/lib/lang-context';
@@ -143,6 +144,38 @@ function CampaignModal({
   const [msgTab, setMsgTab] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // Brand-voice AI drafting for the current message
+  const [showAi, setShowAi] = useState(false);
+  const [aiBrief, setAiBrief] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiErr, setAiErr] = useState('');
+
+  async function handleDraftWithAI() {
+    const brief = aiBrief.trim();
+    if (!brief) { setAiErr('Escribe de qué trata el mensaje.'); return; }
+    setAiBusy(true); setAiErr('');
+    try {
+      const fmt: Record<string, string> = {
+        whatsapp: 'Formato: mensaje de WhatsApp corto, cercano y directo (1-4 líneas), sin asunto, sin hashtags. Puede incluir 1 emoji si encaja con la marca. Usa la variable {{nombre}} para personalizar si procede.',
+        sms:      'Formato: SMS muy breve (máx ~160 caracteres), sin hashtags ni emojis, texto plano. Usa {{nombre}} si procede.',
+        email:    'Formato: cuerpo de correo breve y claro, tono profesional-cercano, con saludo y cierre. Sin hashtags.',
+        phone:    'Formato: guion corto para una llamada telefónica, natural y hablado.',
+      };
+      const res = await draftCampaignMessage({
+        title: brief,
+        channel: 'other',
+        keywords: `${fmt[form.type] ?? fmt.whatsapp} Es un mensaje de una campaña de ${form.type}. Devuelve ÚNICAMENTE el texto del mensaje, listo para enviar.`,
+      });
+      if (res?.body) {
+        setMsg(msgTab, res.body.trim());
+        setShowAi(false); setAiBrief('');
+      } else {
+        setAiErr('No se pudo generar. Intenta de nuevo.');
+      }
+    } catch (e: any) {
+      setAiErr(e?.message || 'Error al generar.');
+    } finally { setAiBusy(false); }
+  }
 
   function toggleList(id: string) {
     setForm((f) => ({ ...f, selectedListIds: f.selectedListIds.includes(id) ? f.selectedListIds.filter((x) => x !== id) : [...f.selectedListIds, id] }));
@@ -294,6 +327,32 @@ function CampaignModal({
                 );
               })}
             </div>
+
+            {/* Brand-voice AI assist */}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+              <button type="button" onClick={() => { setShowAi((s) => !s); setAiErr(''); }}
+                style={{ fontSize: 12, padding: '4px 10px', borderRadius: 20, border: '1px solid #7c3aed', background: showAi ? '#7c3aed' : 'transparent', color: showAi ? '#fff' : '#7c3aed', cursor: 'pointer', fontWeight: 600 }}>
+                ✨ Redactar con IA
+              </button>
+            </div>
+            {showAi && (
+              <div style={{ padding: 12, border: '1px solid #7c3aed40', background: '#7c3aed0d', borderRadius: 10, marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Escribe de qué trata el mensaje y la IA lo redactará con la <strong>voz de tu marca</strong>.
+                  <span style={{ marginLeft: 4 }}>Ajusta la marca en Marketing → 🎨 Voz de marca.</span>
+                </div>
+                <textarea rows={2} value={aiBrief} onChange={(e) => setAiBrief(e.target.value)}
+                  placeholder="Ej: recordatorio de oferta 20% que termina el viernes"
+                  style={{ width: '100%', padding: '8px 10px', fontSize: 13, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', resize: 'vertical', fontFamily: 'inherit', boxSizing: 'border-box' }} />
+                {aiErr && <div style={{ fontSize: 11, color: 'var(--danger)' }}>{aiErr}</div>}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn btn-primary" style={{ fontSize: 12 }} disabled={aiBusy} onClick={handleDraftWithAI}>
+                    {aiBusy ? 'Generando…' : (form.messages[msgTab]?.trim() ? '✨ Reemplazar mensaje' : '✨ Generar')}
+                  </button>
+                  <button type="button" className="btn btn-ghost" style={{ fontSize: 12 }} onClick={() => setShowAi(false)}>Cancelar</button>
+                </div>
+              </div>
+            )}
 
             <textarea
               rows={5}
@@ -522,8 +581,11 @@ function CampaignDetail({
   const [tags, setTags] = useState<Tag[]>([]);
   const [search, setSearch] = useState('');
   const [filterTagIds, setFilterTagIds] = useState<string[]>([]);
-  const [tab, setTab] = useState<'audience' | 'recipients' | 'content'>('audience');
+  const [tab, setTab] = useState<'audience' | 'recipients' | 'content' | 'stats'>('audience');
   const [audienceTab, setAudienceTab] = useState<'lists' | 'individual'>('lists');
+  const [stats, setStats] = useState<CampaignStats | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
+  const hasRun = ['running', 'paused', 'completed'].includes(campaign.status);
   const [loadingR, setLoadingR] = useState(true);
   const [searching, setSearching] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -542,6 +604,16 @@ function CampaignDetail({
   }, [campaign.id]);
 
   useEffect(() => { loadAudience(); getTags().then(setTags).catch(() => {}); }, [loadAudience]);
+
+  const loadStats = useCallback(() => {
+    if (!hasRun) return;
+    setLoadingStats(true);
+    getCampaignStats(campaign.id).then(setStats).catch(() => {}).finally(() => setLoadingStats(false));
+  }, [campaign.id, hasRun]);
+
+  // Load stats when the campaign has been launched, and refresh when opening the Resultados tab
+  useEffect(() => { loadStats(); }, [loadStats]);
+  useEffect(() => { if (tab === 'stats') loadStats(); }, [tab, loadStats]);
 
   useEffect(() => {
     if (tab !== 'audience' || audienceTab !== 'individual') return;
@@ -616,13 +688,13 @@ function CampaignDetail({
             <button className="btn btn-ghost" onClick={onClose}>✕</button>
           </div>
 
-          {['running', 'paused', 'completed'].includes(campaign.status) && (
+          {hasRun && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 6, marginTop: 10 }}>
               {[
-                { l: i.campSent,      v: campaign.sentCount,      c: '#6366f1' },
-                { l: i.campDelivered, v: campaign.deliveredCount,  c: '#3b82f6' },
-                { l: i.campOpened,    v: campaign.openedCount,     c: '#10b981' },
-                { l: 'Clicks',        v: campaign.clickedCount,    c: '#f59e0b' },
+                { l: i.campSent,          v: stats ? stats.sent : campaign.sentCount, c: '#6366f1' },
+                { l: 'Fallidos',          v: stats ? stats.failed : 0,                c: '#ef4444' },
+                { l: 'Respondidos',       v: stats ? stats.replied : 0,               c: '#10b981' },
+                { l: 'Pendientes',        v: stats ? stats.pending : 0,               c: '#f59e0b' },
               ].map((m) => (
                 <div key={m.l} style={{ textAlign: 'center', padding: 8, background: 'var(--bg-secondary)', borderRadius: 8 }}>
                   <div style={{ fontSize: 17, fontWeight: 700, color: m.c }}>{m.v}</div>
@@ -667,6 +739,7 @@ function CampaignDetail({
             { key: 'audience',    label: `👥 ${i.audienceLabel}` },
             { key: 'recipients',  label: `📋 ${i.campTabRecipients} (${recipients.length})` },
             { key: 'content',     label: `📝 ${i.campTabContent}` },
+            ...(hasRun ? [{ key: 'stats', label: '📊 Resultados' }] : []),
           ].map((t) => (
             <button key={t.key} onClick={() => setTab(t.key as any)}
               style={{ padding: '10px 12px', fontSize: 13, fontWeight: 500, background: 'none', border: 'none', cursor: 'pointer', borderBottom: tab === t.key ? '2px solid var(--primary)' : '2px solid transparent', color: tab === t.key ? 'var(--primary)' : 'var(--text-muted)', whiteSpace: 'nowrap' }}>
@@ -676,6 +749,58 @@ function CampaignDetail({
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>
+
+          {/* ── Resultados (stats) tab ── */}
+          {tab === 'stats' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {loadingStats && !stats ? (
+                <div style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 20 }}>{i.loading}</div>
+              ) : !stats ? (
+                <div style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 20 }}>Sin datos todavía.</div>
+              ) : (
+                <>
+                  {/* Funnel */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 8 }}>
+                    {[
+                      { l: 'Audiencia total',  v: stats.audience, c: 'var(--text)',  hint: 'Contactos objetivo (listas + individuales)' },
+                      { l: 'Enviados',         v: stats.sent,     c: '#6366f1',      hint: 'Mensajes que salieron' },
+                      { l: 'Fallidos',         v: stats.failed,   c: '#ef4444',      hint: 'No se pudieron enviar' },
+                      { l: 'Pendientes',       v: stats.pending,  c: '#f59e0b',      hint: 'Aún por enviar' },
+                    ].map((m) => (
+                      <div key={m.l} style={{ padding: 12, background: 'var(--bg-secondary)', borderRadius: 8 }}>
+                        <div style={{ fontSize: 22, fontWeight: 700, color: m.c }}>{m.v}</div>
+                        <div style={{ fontSize: 12, fontWeight: 600 }}>{m.l}</div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{m.hint}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Replies */}
+                  <div style={{ padding: 14, background: 'linear-gradient(135deg, #10b98115, #10b98105)', border: '1px solid #10b98140', borderRadius: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#059669' }}>💬 Respuestas</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{stats.replyRate}% de los enviados</div>
+                    </div>
+                    <div style={{ fontSize: 28, fontWeight: 800, color: '#059669', marginTop: 4 }}>{stats.replied}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      contactos que respondieron tras recibir la campaña
+                    </div>
+                  </div>
+
+                  {/* Honest note about what isn't tracked */}
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '10px 12px', background: 'var(--bg-secondary)', borderRadius: 8, lineHeight: 1.6 }}>
+                    <strong>Entregados, leídos y clics</strong> aún no se registran: requieren webhooks de estado de
+                    WhatsApp Cloud y seguimiento de enlaces. Por ahora medimos lo que es real: enviados, fallidos,
+                    pendientes y respuestas.
+                  </div>
+
+                  <button className="btn btn-ghost" style={{ fontSize: 12, alignSelf: 'flex-start' }} disabled={loadingStats} onClick={loadStats}>
+                    {loadingStats ? '…' : '↻ Actualizar'}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
 
           {/* ── Content tab ── */}
           {tab === 'content' && (
