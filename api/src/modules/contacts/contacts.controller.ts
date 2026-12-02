@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, Request,
-  UseInterceptors, UploadedFile, BadRequestException, Query,
+  UseInterceptors, UploadedFile, BadRequestException, NotFoundException, Query,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
@@ -401,41 +401,125 @@ export class ContactsController {
 
   @Get('duplicates/list')
   async getDuplicates(@TenantId() tenantId: string) {
-    // Find contacts sharing the same non-null email or phone
-    const rows = await this.db.query(
-      `SELECT ARRAY_AGG(id ORDER BY created_at ASC) AS ids,
-              ARRAY_AGG(full_name ORDER BY created_at ASC) AS names,
-              email, phone, COUNT(*)::int AS count
-       FROM contacts
-       WHERE tenant_id = $1
-         AND (email IS NOT NULL AND email != '' OR phone IS NOT NULL AND phone != '')
-       GROUP BY COALESCE(NULLIF(email,''), NULL), COALESCE(NULLIF(phone,''), NULL)
-       HAVING COUNT(*) > 1
-       ORDER BY count DESC
-       LIMIT 50`,
+    const member = `json_build_object('id',id,'full_name',full_name,'email',email,'phone',phone,'created_at',created_at)`;
+
+    // 1) Same phone, FORMAT-INSENSITIVE: compare the last 9 significant digits, so
+    //    "+44 7311 114243" and "447311114243" land in the same group.
+    const byPhone = await this.db.query(
+      `SELECT 'phone' AS reason, right(regexp_replace(phone,'\\D','','g'),9) AS key,
+              json_agg(${member} ORDER BY created_at) AS members, count(*)::int AS count
+         FROM contacts
+        WHERE tenant_id=$1 AND phone IS NOT NULL
+          AND length(regexp_replace(phone,'\\D','','g'))>=7
+        GROUP BY right(regexp_replace(phone,'\\D','','g'),9)
+       HAVING count(*)>1
+        ORDER BY count DESC LIMIT 100`,
       [tenantId],
     );
-    return rows;
+    // 2) Same email (case-insensitive).
+    const byEmail = await this.db.query(
+      `SELECT 'email' AS reason, lower(trim(email)) AS key,
+              json_agg(${member} ORDER BY created_at) AS members, count(*)::int AS count
+         FROM contacts
+        WHERE tenant_id=$1 AND email IS NOT NULL AND trim(email)<>''
+        GROUP BY lower(trim(email)) HAVING count(*)>1
+        ORDER BY count DESC LIMIT 100`,
+      [tenantId],
+    );
+    // 3) SIMILAR name: first two tokens of the accent/case/punctuation-normalized name.
+    //    Catches "Luz Esmeralda de la Paz Figuereo" vs "Luz Esmeralda De la Paz" (same person,
+    //    changed number). These are softer matches → the user reviews before merging.
+    const byName = await this.db.query(
+      `WITH norm AS (
+         SELECT id, full_name, email, phone, created_at,
+                regexp_replace(
+                  translate(lower(full_name),
+                    'áàäâãéèëêíìïîóòöôõúùüûñç','aaaaaeeeeiiiiooooouuuunc'),
+                  '[^a-z0-9 ]',' ','g') AS n
+           FROM contacts
+          WHERE tenant_id=$1 AND full_name IS NOT NULL AND trim(full_name)<>''
+       ),
+       sig AS (
+         SELECT id, full_name, email, phone, created_at,
+                (string_to_array(trim(regexp_replace(n,'\\s+',' ','g')),' '))[1:2] AS toks
+           FROM norm
+       )
+       SELECT 'name' AS reason, array_to_string(toks,' ') AS key,
+              json_agg(${member} ORDER BY created_at) AS members, count(*)::int AS count
+         FROM sig
+        WHERE array_length(toks,1)>=2 AND length(array_to_string(toks,' '))>=6
+        GROUP BY array_to_string(toks,' ') HAVING count(*)>1
+        ORDER BY count DESC LIMIT 100`,
+      [tenantId],
+    );
+
+    // Combine and drop groups that contain the exact same set of contacts (a pair can match on
+    // more than one signal). Phone/email groups (high confidence) are listed before name groups.
+    const all = [...byPhone, ...byEmail, ...byName];
+    const seen = new Set<string>();
+    const groups: any[] = [];
+    for (const g of all) {
+      const idKey = (g.members as any[]).map((m) => m.id).sort().join(',');
+      if (seen.has(idKey)) continue;
+      seen.add(idKey);
+      groups.push(g);
+    }
+    return groups.slice(0, 100);
   }
 
+  /** Merge `mergeId` into `keepId`: reassign EVERY contact reference, optionally adopt chosen
+   *  field values on the keeper (e.g. the customer's new phone), then delete the merged contact. */
   @Post(':keepId/merge/:mergeId')
   async mergeContacts(
     @Param('keepId') keepId: string,
     @Param('mergeId') mergeId: string,
     @TenantId() tenantId: string,
+    @Body() body: { fields?: Record<string, any> },
   ) {
-    // Re-assign all foreign keys from mergeId → keepId, then delete mergeId
-    await this.db.query(`UPDATE conversations   SET contact_id=$1 WHERE contact_id=$2 AND tenant_id=$3`, [keepId, mergeId, tenantId]);
-    await this.db.query(`UPDATE deals           SET contact_id=$1 WHERE contact_id=$2 AND tenant_id=$3`, [keepId, mergeId, tenantId]);
-    await this.db.query(`UPDATE tasks           SET contact_id=$1 WHERE contact_id=$2 AND tenant_id=$3`, [keepId, mergeId, tenantId]);
-    await this.db.query(`UPDATE appointments    SET contact_id=$1 WHERE contact_id=$2 AND tenant_id=$3`, [keepId, mergeId, tenantId]).catch(() => {});
-    await this.db.query(
-      `INSERT INTO contact_tags (contact_id, tag_id)
-       SELECT $1, tag_id FROM contact_tags WHERE contact_id=$2
-       ON CONFLICT DO NOTHING`,
-      [keepId, mergeId],
+    if (keepId === mergeId) throw new BadRequestException('No se puede fusionar un contacto consigo mismo');
+    const [keep] = await this.db.query(`SELECT id FROM contacts WHERE id=$1 AND tenant_id=$2`, [keepId, tenantId]);
+    const [merge] = await this.db.query(`SELECT id FROM contacts WHERE id=$1 AND tenant_id=$2`, [mergeId, tenantId]);
+    if (!keep || !merge) throw new NotFoundException('Contacto no encontrado');
+
+    // Reassign EVERY table that references a contact, so nothing is left orphaned (invoices,
+    // messages, campaigns, flows, lists, …) — discovered dynamically so new tables are covered too.
+    const cols: Array<{ table_name: string }> = await this.db.query(
+      `SELECT table_name FROM information_schema.columns
+        WHERE table_schema='public' AND column_name='contact_id'`,
     );
-    await this.db.query(`DELETE FROM contact_tags WHERE contact_id=$1`, [mergeId]);
+    for (const { table_name } of cols) {
+      try {
+        await this.db.query(`UPDATE "${table_name}" SET contact_id=$1 WHERE contact_id=$2`, [keepId, mergeId]);
+      } catch {
+        // Join tables with UNIQUE(contact_id, …): the keeper already has the row → drop the merge's leftovers.
+        await this.db.query(`DELETE FROM "${table_name}" WHERE contact_id=$1`, [mergeId]).catch(() => {});
+      }
+    }
+
+    // Keeper adopts the chosen field values (e.g. the customer's NEW phone).
+    const allowed = ['full_name', 'phone', 'email', 'job_title'];
+    const sets: string[] = [];
+    const params: any[] = [keepId, tenantId];
+    for (const f of allowed) {
+      if (body?.fields && Object.prototype.hasOwnProperty.call(body.fields, f)) {
+        params.push(body.fields[f] === '' ? null : body.fields[f]);
+        sets.push(`${f}=$${params.length}`);
+      }
+    }
+    if (sets.length) {
+      await this.db.query(`UPDATE contacts SET ${sets.join(',')}, updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, params);
+    }
+    // Fill any still-blank phone/email on the keeper from the merged contact.
+    await this.db.query(
+      `UPDATE contacts k SET
+          phone = COALESCE(NULLIF(k.phone,''), NULLIF(m.phone,'')),
+          email = COALESCE(NULLIF(k.email,''), NULLIF(m.email,'')),
+          updated_at = NOW()
+         FROM contacts m
+        WHERE k.id=$1 AND m.id=$2 AND k.tenant_id=$3`,
+      [keepId, mergeId, tenantId],
+    );
+
     await this.db.query(`DELETE FROM contacts WHERE id=$1 AND tenant_id=$2`, [mergeId, tenantId]);
     return { ok: true, kept: keepId, removed: mergeId };
   }

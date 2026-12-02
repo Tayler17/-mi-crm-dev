@@ -288,8 +288,23 @@ export class PublicApiController {
     const name = String(c?.name ?? '').trim();
     const phone = String(c?.phone ?? '').trim();
     const email = String(c?.email ?? '').trim();
+    const phoneDigits = phone.replace(/\D/g, '');
+
+    // 1) Match by phone FORMAT-INSENSITIVELY: compare the last 9 significant digits, so
+    //    "+44 7311 114243", "447311114243" and "07311114243" all resolve to the SAME contact.
+    //    (Plain ILIKE compared raw strings, so differently-formatted phones duplicated contacts.)
+    if (phoneDigits.length >= 7) {
+      const [hit] = await this.db.query(
+        `SELECT id FROM contacts
+           WHERE tenant_id=$1 AND phone IS NOT NULL AND phone <> ''
+             AND right(regexp_replace(phone, '\\D', '', 'g'), 9) = right($2, 9)
+           ORDER BY updated_at DESC LIMIT 1`,
+        [tenantId, phoneDigits],
+      );
+      if (hit) return hit.id as string;
+    }
+    // 2) Then email, then name (exact), as a fallback when there's no phone match.
     const tries: Array<[string, string]> = [];
-    if (phone) tries.push(['phone', phone]);
     if (email) tries.push(['email', email]);
     if (name) tries.push(['full_name', name]);
     for (const [col, val] of tries) {
