@@ -103,6 +103,13 @@ export class CampaignsController {
     return this.svc.resolveAllRecipients(id, tenantId);
   }
 
+  // ── Analytics ─────────────────────────────────────────────────────────────────
+
+  @Get(':id/stats')
+  getStats(@Param('id') id: string, @TenantId() tenantId: string) {
+    return this.svc.getStats(id, tenantId);
+  }
+
   // ── Status transitions ────────────────────────────────────────────────────────
 
   @Post(':id/launch')
