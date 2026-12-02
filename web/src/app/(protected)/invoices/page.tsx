@@ -5,8 +5,8 @@ import {
   listInvoices, getInvoice, createInvoice, updateInvoice, deleteInvoice, issueInvoice,
   recordInvoicePayment, createInvoiceStripeLink, refundInvoice, createInvoiceCreditNote,
   sendInvoice, sendInvoicePaymentLink, downloadInvoicePdf, setInvoiceRemindersMuted,
-  getAllContacts, getInvoiceSettings,
-  InvoiceListRow, InvoiceItem, InvoicePayment, CreditNoteSummary, Contact,
+  getAllContacts, getInvoiceSettings, getContactDeals, setInvoiceDeal,
+  InvoiceListRow, InvoiceItem, InvoicePayment, CreditNoteSummary, Contact, ContactDeal,
 } from '@/lib/api';
 import { currencyDecimals, toMinor, fromMinor, formatMoney } from '@/lib/money';
 
@@ -181,6 +181,29 @@ export default function InvoicesPage() {
       setError(e?.message || 'No se pudo cambiar el recordatorio');
     }
   }
+
+  // ── Link an (external) invoice to a deal ───────────────────────────────────
+  async function openDealPicker(row: InvoiceListRow) {
+    if (!row.contact_id) { setError('Esta factura no tiene contacto, no se puede vincular a un deal.'); return; }
+    setDealPickerFor(row.id);
+    setDealLoading(true);
+    try { setDealOptions(await getContactDeals(row.contact_id)); }
+    catch { setDealOptions([]); }
+    finally { setDealLoading(false); }
+  }
+  async function linkDeal(invoiceId: string, deal: ContactDeal | null) {
+    setDealBusy(true);
+    try {
+      await setInvoiceDeal(invoiceId, deal?.id ?? null);
+      setRows((prev) => prev.map((x) => (x.id === invoiceId ? { ...x, deal_id: deal?.id ?? null, deal_title: deal?.title ?? null } : x)));
+      setDealPickerFor(null);
+    } catch (e: any) { setError(e?.message || 'No se pudo vincular el deal'); }
+    finally { setDealBusy(false); }
+  }
+  const [dealPickerFor, setDealPickerFor] = useState<string | null>(null);
+  const [dealOptions, setDealOptions]     = useState<ContactDeal[]>([]);
+  const [dealLoading, setDealLoading]     = useState(false);
+  const [dealBusy, setDealBusy]           = useState(false);
 
   function setCnLine(i: number, patch: Partial<FormLine>) {
     setCnLines((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
@@ -446,6 +469,12 @@ export default function InvoicesPage() {
                               onClick={() => toggleMute(r)}
                             >{r.reminders_muted ? '🔕 Silenciada' : '🔔 Recordar'}</button>
                           )}
+                          <button
+                            className="btn btn-secondary"
+                            style={{ marginRight: 6, ...(r.deal_id ? { background: '#eef2ff', borderColor: '#c7d2fe', color: '#3730a3' } : {}) }}
+                            title={r.deal_id ? `Vinculada al deal: ${r.deal_title || ''} — clic para cambiar` : 'Vincular esta factura a un deal'}
+                            onClick={() => openDealPicker(r)}
+                          >{r.deal_id ? `🔗 ${r.deal_title || 'Deal'}` : '➕ Deal'}</button>
                           {r.external_url ? (
                             <a className="btn btn-secondary" href={r.external_url} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'none' }}>Ver PDF ↗</a>
                           ) : (
@@ -490,6 +519,51 @@ export default function InvoicesPage() {
           </table>
         </div>
       )}
+
+      {dealPickerFor && (() => {
+        const dealRow = rows.find((x) => x.id === dealPickerFor);
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', padding: 24, zIndex: 60, overflowY: 'auto' }}
+               onClick={(e) => { if (e.target === e.currentTarget) setDealPickerFor(null); }}>
+            <div style={{ background: 'var(--bg, #fff)', borderRadius: 10, padding: 20, width: 'min(460px, 100%)', boxShadow: '0 10px 40px rgba(0,0,0,.2)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <h2 style={{ fontSize: 17, fontWeight: 700 }}>Vincular a deal</h2>
+                <button className="btn btn-secondary" onClick={() => setDealPickerFor(null)}>✕</button>
+              </div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
+                Contacto: <b>{dealRow?.contact_name || '—'}</b>. Elige el deal al que pertenece esta factura.
+              </p>
+              {dealLoading ? (
+                <div style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20 }}>Cargando deals…</div>
+              ) : dealOptions.length === 0 ? (
+                <div style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 20, fontSize: 13 }}>
+                  Este contacto no tiene deals. Crea el deal primero y vuelve a vincular.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '50vh', overflowY: 'auto' }}>
+                  {dealOptions.map((d) => {
+                    const sel = dealRow?.deal_id === d.id;
+                    return (
+                      <button key={d.id} className="btn btn-secondary" disabled={dealBusy}
+                        style={{ textAlign: 'left', justifyContent: 'flex-start', ...(sel ? { background: '#eef2ff', borderColor: '#c7d2fe', color: '#3730a3', fontWeight: 700 } : {}) }}
+                        onClick={() => linkDeal(dealPickerFor, d)}>
+                        {sel ? '🔗 ' : ''}{d.title}
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 400, marginLeft: 6, fontSize: 12 }}>
+                          {d.stage_name ? `· ${d.stage_name}` : ''} {d.status ? `· ${d.status}` : ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {dealRow?.deal_id && (
+                <button className="btn btn-secondary" disabled={dealBusy} style={{ marginTop: 12, color: '#dc2626' }}
+                  onClick={() => linkDeal(dealPickerFor, null)}>Desvincular del deal</button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {showForm && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', padding: 24, zIndex: 50, overflowY: 'auto' }}>

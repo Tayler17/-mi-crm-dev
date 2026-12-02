@@ -90,6 +90,12 @@ export class InvoicesController {
     return this.invoices.setRemindersMuted(tenantId, id, !!dto?.muted);
   }
 
+  /** Link/unlink this invoice to a deal (e.g. tie a tscouriers external invoice to its CRM deal). */
+  @Patch(':id/deal')
+  setInvoiceDeal(@TenantId() tenantId: string, @Param('id') id: string, @Body() dto: { deal_id?: string | null }) {
+    return this.invoices.setInvoiceDeal(tenantId, id, dto?.deal_id ?? null);
+  }
+
   @Delete(':id')
   deleteDraft(@TenantId() tenantId: string, @Param('id') id: string) {
     return this.invoices.deleteDraft(tenantId, id);
