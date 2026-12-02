@@ -7,6 +7,7 @@ import {
   getContactDuplicates, mergeContacts,
   getContactLists, addContactListContacts,
   type Contact, type CsvImportResult, type Tag, type ContactsPage, type ContactList,
+  type DupGroup, type DupMember,
 } from '@/lib/api';
 import { useLangCtx } from '@/lib/lang-context';
 import { APP } from '@/lib/i18n/app';
@@ -229,26 +230,50 @@ export default function ContactsPage() {
   }
 
   // Duplicates
-  type DupGroup = { ids: string[]; names: string[]; email: string; phone: string; count: number };
   const [showDups, setShowDups]       = useState(false);
   const [dups, setDups]               = useState<DupGroup[]>([]);
   const [loadingDups, setLoadingDups] = useState(false);
-  const [mergingId, setMergingId]     = useState<string | null>(null);
+  const [mergingKey, setMergingKey]   = useState<string | null>(null);
+  // Per-group choices: which contact to keep, and which phone to keep on it.
+  const [keepChoice, setKeepChoice]   = useState<Record<string, string>>({});   // groupKey → keeper id
+  const [phoneChoice, setPhoneChoice] = useState<Record<string, string>>({});   // groupKey → chosen phone
+
+  const groupKey = (g: DupGroup) => `${g.reason}:${g.key}`;
 
   async function loadDups() {
     setLoadingDups(true);
-    try { setDups(await getContactDuplicates()); } catch { /* ignore */ }
+    try {
+      const gs = await getContactDuplicates();
+      setDups(gs);
+      // Default: keep the OLDEST (first) contact, and prefer the NEWEST non-empty phone
+      //          (when someone changes number, the latest contact usually has the live one).
+      const kc: Record<string, string> = {}; const pc: Record<string, string> = {};
+      for (const g of gs) {
+        kc[groupKey(g)] = g.members[0]?.id;
+        const withPhone = [...g.members].reverse().find((m) => (m.phone || '').trim());
+        if (withPhone?.phone) pc[groupKey(g)] = withPhone.phone;
+      }
+      setKeepChoice(kc); setPhoneChoice(pc);
+    } catch { /* ignore */ }
     finally { setLoadingDups(false); }
   }
 
-  async function handleMerge(keepId: string, mergeId: string) {
-    setMergingId(mergeId);
+  async function handleMergeGroup(g: DupGroup) {
+    const gk = groupKey(g);
+    const keepId = keepChoice[gk] || g.members[0]?.id;
+    if (!keepId) return;
+    const chosenPhone = phoneChoice[gk];
+    const others = g.members.filter((m) => m.id !== keepId);
+    if (!others.length) return;
+    setMergingKey(gk);
     try {
-      await mergeContacts(keepId, mergeId);
+      for (const m of others) {
+        await mergeContacts(keepId, m.id, chosenPhone ? { phone: chosenPhone } : undefined);
+      }
       await loadDups();
       load(page, search);
     } catch { alert('Error'); }
-    finally { setMergingId(null); }
+    finally { setMergingKey(null); }
   }
 
   function load(p: number, q: string) {
@@ -440,7 +465,7 @@ export default function ContactsPage() {
       {/* ── Duplicates modal ──────────────────────────────────────────────────── */}
       {showDups && (
         <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setShowDups(false); }}>
-          <div className="modal" style={{ maxWidth: 640, maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}>
+          <div className="modal" style={{ maxWidth: 680, maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}>
             <div className="modal-header">
               <h3 className="modal-title">{i.duplicates}</h3>
               <button className="modal-close" onClick={() => setShowDups(false)}>×</button>
@@ -458,36 +483,54 @@ export default function ContactsPage() {
                   <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
                     {dups.length} {i.duplicates.toLowerCase()} — {i.dupMergeHint}
                   </p>
-                  {dups.map((g, gi) => (
-                    <div key={gi} style={{ border: '1px solid var(--border)', borderRadius: 8, marginBottom: 10, overflow: 'hidden' }}>
-                      <div style={{ padding: '8px 12px', background: 'var(--surface)', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          {g.email && <span>📧 {g.email}</span>}
-                          {g.email && g.phone && <span style={{ margin: '0 6px' }}>·</span>}
-                          {g.phone && <span>📞 {g.phone}</span>}
+                  {dups.map((g) => {
+                    const gk = groupKey(g);
+                    const keepId = keepChoice[gk] || g.members[0]?.id;
+                    const reasonLabel = g.reason === 'phone' ? '📞 Mismo teléfono'
+                      : g.reason === 'email' ? '📧 Mismo email'
+                      : '✦ Nombre parecido';
+                    const busy = mergingKey === gk;
+                    return (
+                      <div key={gk} style={{ border: '1px solid var(--border)', borderRadius: 8, marginBottom: 12, overflow: 'hidden' }}>
+                        <div style={{ padding: '8px 12px', background: 'var(--surface)', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{reasonLabel}</span>
+                          <span style={{ fontSize: 11, fontWeight: 700, color: '#ef4444' }}>{g.count}</span>
                         </div>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: '#ef4444' }}>{g.count}</span>
+                        {g.members.map((m: DupMember, idx: number) => {
+                          const isKeeper = m.id === keepId;
+                          return (
+                            <div key={m.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '8px 12px', borderBottom: idx < g.members.length - 1 ? '1px solid var(--border)' : 'none', background: isKeeper ? 'rgba(34,197,94,.06)' : 'transparent' }}>
+                              <input type="radio" name={`keep-${gk}`} checked={isKeeper} title="Conservar este contacto"
+                                style={{ marginTop: 3, cursor: 'pointer' }}
+                                onChange={() => setKeepChoice((p) => ({ ...p, [gk]: m.id }))} />
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                                  {m.full_name || `(${i.noContact})`}
+                                  {isKeeper && <span style={{ fontSize: 10, fontWeight: 700, color: '#22c55e', background: '#dcfce7', padding: '1px 5px', borderRadius: 99, marginLeft: 6 }}>{i.keepBadge}</span>}
+                                </div>
+                                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+                                  {m.phone && (
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }} title="Usar este teléfono en el contacto final">
+                                      <input type="radio" name={`phone-${gk}`} checked={phoneChoice[gk] === m.phone}
+                                        onChange={() => setPhoneChoice((p) => ({ ...p, [gk]: m.phone! }))} />
+                                      📞 {m.phone}
+                                    </label>
+                                  )}
+                                  {m.email && <span>📧 {m.email}</span>}
+                                  {m.created_at && <span>🗓 {new Date(m.created_at).toLocaleDateString()}</span>}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        <div style={{ padding: '8px 12px', display: 'flex', justifyContent: 'flex-end', background: 'var(--surface)' }}>
+                          <button className="btn btn-primary" style={{ fontSize: 12, padding: '4px 12px' }} disabled={busy} onClick={() => handleMergeGroup(g)}>
+                            {busy ? '…' : `🔀 ${i.merge} (${g.members.length} → 1)`}
+                          </button>
+                        </div>
                       </div>
-                      {g.ids.map((id, idx) => (
-                        <div key={id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: idx < g.ids.length - 1 ? '1px solid var(--border)' : 'none' }}>
-                          <span style={{ fontSize: 12, flex: 1 }}>
-                            {idx === 0 && <span style={{ fontSize: 10, fontWeight: 700, color: '#22c55e', background: '#dcfce7', padding: '1px 5px', borderRadius: 99, marginRight: 6 }}>{i.keepBadge}</span>}
-                            {g.names[idx] || `(${i.noContact})`}
-                          </span>
-                          {idx > 0 && (
-                            <button
-                              className="btn btn-secondary"
-                              style={{ fontSize: 11, padding: '3px 10px', color: '#ef4444', borderColor: '#fca5a5' }}
-                              disabled={mergingId === id}
-                              onClick={() => handleMerge(g.ids[0], id)}
-                            >
-                              {mergingId === id ? '…' : `🗑 ${i.merge}`}
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </>
               )}
             </div>

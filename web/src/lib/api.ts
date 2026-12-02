@@ -231,8 +231,11 @@ export const confirmContactName = (id: string, name?: string) =>
 export const createContact = (data: Partial<Contact>) => apiPost<Contact>('/contacts', data);
 export const updateContact = (id: string, data: Partial<Contact>) => apiPatch<Contact>(`/contacts/${id}`, data);
 export const deleteContact = (id: string) => apiDelete(`/contacts/${id}`);
-export const getContactDuplicates = () => apiGet<{ ids: string[]; names: string[]; email: string; phone: string; count: number }[]>('/contacts/duplicates/list');
-export const mergeContacts = (keepId: string, mergeId: string) => apiPost<{ ok: boolean }>(`/contacts/${keepId}/merge/${mergeId}`, {});
+export interface DupMember { id: string; full_name: string | null; email: string | null; phone: string | null; created_at: string }
+export interface DupGroup { reason: 'phone' | 'email' | 'name'; key: string; members: DupMember[]; count: number }
+export const getContactDuplicates = () => apiGet<DupGroup[]>('/contacts/duplicates/list');
+export const mergeContacts = (keepId: string, mergeId: string, fields?: Record<string, any>) =>
+  apiPost<{ ok: boolean }>(`/contacts/${keepId}/merge/${mergeId}`, fields ? { fields } : {});
 
 export interface CsvImportResult {
   created: number; updated: number; skipped: number; total: number;
