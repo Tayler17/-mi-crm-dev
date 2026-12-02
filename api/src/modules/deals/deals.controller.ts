@@ -29,6 +29,19 @@ export class DealsController {
     return this.service.findAll(tenantId);
   }
 
+  // Deals of one contact — used to link an (external) invoice to a deal.
+  @Get('by-contact/:contactId')
+  dealsByContact(@Param('contactId') contactId: string, @TenantId() tenantId: string) {
+    return this.db.query(
+      `SELECT d.id, d.title, d.status, d.currency, d.value, ps.name AS stage_name, d.created_at
+         FROM deals d LEFT JOIN pipeline_stages ps ON ps.id = d.stage_id
+        WHERE d.tenant_id=$1 AND d.contact_id=$2
+        ORDER BY d.created_at DESC
+        LIMIT 50`,
+      [tenantId, contactId],
+    );
+  }
+
   @Get(':id')
   findOne(@Param('id') id: string, @TenantId() tenantId: string) {
     return this.service.findOne(id, tenantId);

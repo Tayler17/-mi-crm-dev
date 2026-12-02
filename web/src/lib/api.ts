@@ -2323,7 +2323,12 @@ export interface InvoiceListRow {
   contact_id?: string | null; contact_name?: string | null; overdue?: boolean;
   reminders_muted?: boolean;
   source?: string | null; external_id?: string | null; external_url?: string | null;
+  deal_id?: string | null; deal_title?: string | null;
 }
+export interface ContactDeal { id: string; title: string; status: string; currency: string; value: number; stage_name: string | null; created_at: string }
+export const getContactDeals = (contactId: string) => apiGet<ContactDeal[]>(`/deals/by-contact/${contactId}`);
+export const setInvoiceDeal = (invoiceId: string, dealId: string | null) =>
+  apiPatch<{ id: string; deal_id: string | null }>(`/invoices/${invoiceId}/deal`, { deal_id: dealId });
 export interface InvoiceFilters { status?: string; overdue?: boolean; q?: string; contactId?: string; dealId?: string }
 export interface InvoicePayment {
   id: string; method: string; direction: string; amount_minor: number;

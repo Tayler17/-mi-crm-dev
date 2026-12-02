@@ -359,6 +359,23 @@ export class InvoicesService implements OnModuleInit {
     return rows[0];
   }
 
+  /** Link (or unlink) an invoice to a deal — used to tie a tscouriers mirror invoice to its CRM
+   *  deal so the deal shows it, WITHOUT creating a duplicate native invoice. */
+  async setInvoiceDeal(tenantId: string, id: string, dealId: string | null) {
+    if (dealId) {
+      const [deal] = await this.db.query(`SELECT id FROM deals WHERE id = $1 AND tenant_id = $2`, [dealId, tenantId]);
+      if (!deal) throw new NotFoundException('Deal no encontrado');
+    }
+    const res: any = await this.db.query(
+      `UPDATE invoices SET deal_id = $3, updated_at = NOW()
+        WHERE id = $1 AND tenant_id = $2 RETURNING id, deal_id`,
+      [id, tenantId, dealId],
+    );
+    const rows = Array.isArray(res?.[0]) ? res[0] : res;
+    if (!rows?.length) throw new NotFoundException('Factura no encontrada');
+    return rows[0];
+  }
+
   // ── Draft invoices (Etapa 1) ────────────────────────────────────────────────
   /** Financial / delivery / overdue are three INDEPENDENT dimensions (Etapa 3).
    *  Overdue is derived (never stored) so it can't drift from the financial status. */
@@ -381,9 +398,11 @@ export class InvoicesService implements OnModuleInit {
       `SELECT i.id, i.number, i.kind, i.financial_status, i.delivery_status, i.currency,
               i.total_minor, i.amount_paid_minor, (i.total_minor - i.amount_paid_minor) AS balance_minor,
               i.due_date, i.created_at, i.contact_id, i.reminders_muted,
-              i.source, i.external_id, i.external_url, c.full_name AS contact_name
+              i.source, i.external_id, i.external_url,
+              i.deal_id, d.title AS deal_title, c.full_name AS contact_name
          FROM invoices i
          LEFT JOIN contacts c ON c.id = i.contact_id
+         LEFT JOIN deals d ON d.id = i.deal_id
         WHERE ${where.join(' AND ')}
         ORDER BY i.created_at DESC
         LIMIT $${params.length}`,
