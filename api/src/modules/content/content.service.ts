@@ -527,52 +527,63 @@ REGLAS GENERALES:
     const falKey = tenantKeys['fal'] || platformFal.apiKey || '';
     if (falKey) available['fal'] = falKey;
 
-    // Determine which provider to use
-    let provider = dto.provider ?? '';
-    if (!provider || !available[provider]) {
-      // Auto-select first available in priority order
-      provider = ['openai', 'stability', 'fal'].find((p) => available[p]) ?? '';
-    }
-    if (!provider || !available[provider]) {
+    // Determine the ORDER of providers to try. If the caller picked one explicitly and
+    // it's available, try it first; otherwise try all available in priority order. We then
+    // fall through to the next provider if one fails (e.g. an OpenAI key with no image
+    // access), so adding a Fal/Stability key is enough — no need to remove the broken one.
+    const priority = ['openai', 'stability', 'fal'];
+    const ordered = (dto.provider && available[dto.provider])
+      ? [dto.provider, ...priority.filter((p) => p !== dto.provider)]
+      : priority;
+    const candidates = ordered.filter((p) => available[p]);
+
+    if (!candidates.length) {
       throw new ForbiddenException('No hay ningún proveedor de imágenes IA configurado. Añade una API key en Settings → Platform.');
     }
 
-    const apiKey = available[provider];
-
     // ── 3. Generate image ─────────────────────────────────────────────────────
     // Each provider returns { localUrl, model }.
-    // Stability saves base64 directly. DALL-E handles both URL (standard keys) and b64_json (service-account keys). Fal downloads a temp URL.
-    let localUrl: string;
-    let model: string;
+    // Stability saves base64 directly. DALL-E handles both URL and b64_json. Fal downloads a temp URL.
+    let localUrl = '';
+    let model = '';
+    let provider = '';
 
-    // The model (gpt-image-1) ignores the vivid/natural param, so we steer the look via
-    // the PROMPT based on the chosen style (works across all providers too).
+    // The chosen model ignores the vivid/natural param, so we steer the look via the
+    // PROMPT based on the chosen style (works across all providers too).
     const styleHint = style === 'natural'
       ? 'Fotografía profesional realista, alta resolución, iluminación natural, aspecto de foto real (no ilustración). '
       : 'Estilo vívido y llamativo. ';
     const finalPrompt = styleHint + dto.prompt;
 
-    try {
-      if (provider === 'openai') {
-        ({ localUrl, model } = await this.callDallE(finalPrompt, size, apiKey));
-      } else if (provider === 'stability') {
-        ({ localUrl, model } = await this.callStability(finalPrompt, size, apiKey));
-      } else {
-        const r = await this.callFal(finalPrompt, size, apiKey);
-        model    = r.model;
-        localUrl = await this.downloadAndSave(r.tempUrl);
+    const failures: string[] = [];
+    for (const p of candidates) {
+      try {
+        const apiKey = available[p];
+        if (p === 'openai') {
+          ({ localUrl, model } = await this.callDallE(finalPrompt, size, apiKey));
+        } else if (p === 'stability') {
+          ({ localUrl, model } = await this.callStability(finalPrompt, size, apiKey));
+        } else {
+          const r = await this.callFal(finalPrompt, size, apiKey);
+          model    = r.model;
+          localUrl = await this.downloadAndSave(r.tempUrl);
+        }
+        provider = p;
+        break; // success
+      } catch (err: any) {
+        if (err instanceof HttpException) throw err;
+        const reason = err?.response?.data?.error?.message ?? err?.message ?? 'error desconocido';
+        this.logger.error(`[image-gen] ${p} failed for tenant ${tenantId}: ${reason}`);
+        failures.push(`${p}: ${reason}`);
+        // try next provider
       }
-    } catch (err: any) {
-      // Provider failures were thrown as plain Errors → NestJS masked them as a generic
-      // "Internal server error". Surface the real reason so the user knows what to fix
-      // (bad/missing key, billing, org not verified, content policy, timeout…).
-      if (err instanceof HttpException) throw err;
-      const reason = err?.response?.data?.error?.message ?? err?.message ?? 'error desconocido';
-      this.logger.error(`[image-gen] ${provider} failed for tenant ${tenantId}: ${reason}`);
-      // 422 (not 502): a 5xx gets intercepted by nginx and stripped of CORS headers, so
-      // the browser can't read it and shows a generic "Failed to fetch". A 4xx passes
-      // through with CORS intact, so the real reason reaches the user.
-      throw new UnprocessableEntityException(`No se pudo generar la imagen (${provider}): ${reason}`);
+    }
+
+    if (!provider) {
+      // All configured providers failed. Surface the real reason(s). We use 422 (not 502):
+      // a 5xx gets intercepted by nginx and stripped of CORS headers, so the browser can't
+      // read it and shows a generic "Failed to fetch". A 4xx passes through with CORS intact.
+      throw new UnprocessableEntityException(`No se pudo generar la imagen — ${failures.join(' | ')}`);
     }
 
     // ── 5. Record in history ──────────────────────────────────────────────────
