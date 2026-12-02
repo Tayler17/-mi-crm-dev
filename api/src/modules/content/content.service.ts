@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, ForbiddenException, BadGatewayException, HttpException, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ForbiddenException, UnprocessableEntityException, HttpException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -569,7 +569,10 @@ REGLAS GENERALES:
       if (err instanceof HttpException) throw err;
       const reason = err?.response?.data?.error?.message ?? err?.message ?? 'error desconocido';
       this.logger.error(`[image-gen] ${provider} failed for tenant ${tenantId}: ${reason}`);
-      throw new BadGatewayException(`No se pudo generar la imagen (${provider}): ${reason}`);
+      // 422 (not 502): a 5xx gets intercepted by nginx and stripped of CORS headers, so
+      // the browser can't read it and shows a generic "Failed to fetch". A 4xx passes
+      // through with CORS intact, so the real reason reaches the user.
+      throw new UnprocessableEntityException(`No se pudo generar la imagen (${provider}): ${reason}`);
     }
 
     // ── 5. Record in history ──────────────────────────────────────────────────
@@ -611,8 +614,11 @@ REGLAS GENERALES:
   private async openaiImage(
     model: string, prompt: string, size: string, apiKey: string,
   ): Promise<{ localUrl: string; model: string }> {
+    // NOTE: we do NOT send `response_format`. gpt-image-1 doesn't support it, and some
+    // dall-e-3 orgs reject it too ("Unknown parameter: 'response_format'"). Both models
+    // return either b64_json or a temporary URL by default, and we handle both below
+    // (the URL is downloaded immediately, so expiry is not a concern).
     const body: any = { model, prompt, n: 1, size };
-    if (model === 'dall-e-3') body.response_format = 'b64_json'; // avoid expiring temp URLs
     const res = await axios.post(
       'https://api.openai.com/v1/images/generations',
       body,
