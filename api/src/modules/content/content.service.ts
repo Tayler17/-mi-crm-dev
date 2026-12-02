@@ -62,6 +62,55 @@ export class ContentService implements OnModuleInit {
     // How to publish a video: 'post' (normal video), 'reel', or 'both' (video default).
     await this.db.query(`ALTER TABLE content_posts ADD COLUMN IF NOT EXISTS video_mode text`).catch(() => {});
     // Recurring content agent (Fase 2) now lives on Marketing AI prompts (ai_prompts.schedule_*).
+    // Per-tenant BRAND VOICE — fed into every AI content generation so posts sound like THIS business.
+    await this.db.query(`CREATE TABLE IF NOT EXISTS brand_profiles (
+      tenant_id text PRIMARY KEY,
+      business_name text, description text, audience text, tone text,
+      keywords text, avoid text, language text DEFAULT 'es',
+      emoji_level text DEFAULT 'medium', cta_default text,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`).catch(() => {});
+  }
+
+  // ── Brand voice ────────────────────────────────────────────────────────────
+  async getBrandProfile(tenantId: string) {
+    const [row] = await this.db.query(`SELECT * FROM brand_profiles WHERE tenant_id=$1`, [tenantId]).catch(() => []);
+    return row || null;
+  }
+
+  async saveBrandProfile(tenantId: string, dto: any) {
+    const f = (k: string) => (dto?.[k] === undefined || dto?.[k] === null ? null : (String(dto[k]).trim() || null));
+    await this.db.query(
+      `INSERT INTO brand_profiles (tenant_id, business_name, description, audience, tone, keywords, avoid, language, emoji_level, cta_default, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,'es'),COALESCE($9,'medium'),$10,now())
+       ON CONFLICT (tenant_id) DO UPDATE SET
+         business_name=EXCLUDED.business_name, description=EXCLUDED.description, audience=EXCLUDED.audience,
+         tone=EXCLUDED.tone, keywords=EXCLUDED.keywords, avoid=EXCLUDED.avoid, language=EXCLUDED.language,
+         emoji_level=EXCLUDED.emoji_level, cta_default=EXCLUDED.cta_default, updated_at=now()`,
+      [tenantId, f('business_name'), f('description'), f('audience'), f('tone'), f('keywords'), f('avoid'), f('language'), f('emoji_level'), f('cta_default')],
+    );
+    return this.getBrandProfile(tenantId);
+  }
+
+  /** Build the brand-voice context block prepended to every generation prompt. */
+  private async buildBrandContext(tenantId?: string): Promise<string> {
+    if (!tenantId) return '';
+    const p = await this.getBrandProfile(tenantId).catch(() => null);
+    if (!p) return '';
+    const lines: string[] = [];
+    if (p.business_name) lines.push(`- Negocio: ${p.business_name}${p.description ? ` — ${p.description}` : ''}`);
+    else if (p.description) lines.push(`- Negocio: ${p.description}`);
+    if (p.audience) lines.push(`- Público objetivo: ${p.audience}`);
+    if (p.tone) lines.push(`- Voz/tono de la marca: ${p.tone}`);
+    if (p.keywords) lines.push(`- Temas/ideas a destacar: ${p.keywords}`);
+    if (p.avoid) lines.push(`- EVITA (no uses esto): ${p.avoid}`);
+    if (p.cta_default) lines.push(`- Llamada a la acción típica: ${p.cta_default}`);
+    const emojiMap: Record<string, string> = { none: 'NO uses emojis.', low: 'Usa muy pocos emojis.', medium: 'Usa emojis con moderación.', high: 'Usa bastantes emojis.' };
+    const emoji = emojiMap[String(p.emoji_level || 'medium')];
+    if (emoji) lines.push(`- Emojis: ${emoji}`);
+    if (p.language) lines.push(`- Idioma: escribe SIEMPRE en ${p.language}.`);
+    if (!lines.length) return '';
+    return `CONTEXTO DE MARCA (respeta SIEMPRE esta identidad; escribe como esta marca le hablaría a SU público, nunca genérico):\n${lines.join('\n')}\n\n`;
   }
 
   /** Run one due Marketing AI-prompt: generate a batch of DRAFT posts from its prompt_text.
@@ -329,6 +378,10 @@ export class ContentService implements OnModuleInit {
     } else {
       prompt = this.buildGenerationPrompt(dto);
     }
+
+    // Prepend the tenant's brand voice so the content sounds like THIS business, not generic.
+    const brand = await this.buildBrandContext(tenantId);
+    if (brand) prompt = brand + prompt;
 
     // ── Call the configured AI provider ──────────────────────────────────────
     if (platformAI.provider === 'openai') {
