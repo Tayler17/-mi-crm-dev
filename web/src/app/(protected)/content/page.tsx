@@ -343,8 +343,12 @@ function PostModal({
     setImgGenerating(true); setImgError(''); setImgPreview(''); setImgProviderUsed('');
     try {
       const result = await generateContentImage({ prompt: imgPrompt, provider: isOwner ? (imgProvider || undefined) : undefined, size: imgSize, style: imgStyle });
-      setImgPreview(`${API_URL}${result.url}`);
+      const fullUrl = `${API_URL}${result.url}`;
+      setImgPreview(fullUrl);
       setImgProviderUsed(result.provider ?? '');
+      // Auto-attach so the user doesn't lose the image by forgetting to click "Use".
+      setMediaUrl(fullUrl);
+      setMediaType('image');
       // Refresh usage count
       try { setImgUsage(await getContentImageUsage()); } catch {}
     } catch (err: any) {
@@ -887,6 +891,7 @@ function PostModal({
                               }` : ''}
                             </span>
                             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{imgSize} · {imgStyle}</span>
+                            <span style={{ fontSize: 11, color: '#16a34a', fontWeight: 600 }}>✓ Adjuntada al post</span>
                             <div style={{ display: 'flex', gap: 6 }}>
                               <button
                                 type="button"
@@ -895,7 +900,7 @@ function PostModal({
                               >{i.contentImgUse}</button>
                               <button
                                 type="button"
-                                onClick={() => { setImgPreview(''); }}
+                                onClick={() => { if (mediaUrl === imgPreview) clearMedia(); setImgPreview(''); }}
                                 style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', fontSize: 11 }}
                               >{i.contentImgDiscard}</button>
                             </div>

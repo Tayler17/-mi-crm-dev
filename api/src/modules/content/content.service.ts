@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, ForbiddenException, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ForbiddenException, BadGatewayException, HttpException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -552,14 +552,24 @@ REGLAS GENERALES:
       : 'Estilo vívido y llamativo. ';
     const finalPrompt = styleHint + dto.prompt;
 
-    if (provider === 'openai') {
-      ({ localUrl, model } = await this.callDallE(finalPrompt, size, apiKey));
-    } else if (provider === 'stability') {
-      ({ localUrl, model } = await this.callStability(finalPrompt, size, apiKey));
-    } else {
-      const r = await this.callFal(finalPrompt, size, apiKey);
-      model    = r.model;
-      localUrl = await this.downloadAndSave(r.tempUrl);
+    try {
+      if (provider === 'openai') {
+        ({ localUrl, model } = await this.callDallE(finalPrompt, size, apiKey));
+      } else if (provider === 'stability') {
+        ({ localUrl, model } = await this.callStability(finalPrompt, size, apiKey));
+      } else {
+        const r = await this.callFal(finalPrompt, size, apiKey);
+        model    = r.model;
+        localUrl = await this.downloadAndSave(r.tempUrl);
+      }
+    } catch (err: any) {
+      // Provider failures were thrown as plain Errors → NestJS masked them as a generic
+      // "Internal server error". Surface the real reason so the user knows what to fix
+      // (bad/missing key, billing, org not verified, content policy, timeout…).
+      if (err instanceof HttpException) throw err;
+      const reason = err?.response?.data?.error?.message ?? err?.message ?? 'error desconocido';
+      this.logger.error(`[image-gen] ${provider} failed for tenant ${tenantId}: ${reason}`);
+      throw new BadGatewayException(`No se pudo generar la imagen (${provider}): ${reason}`);
     }
 
     // ── 5. Record in history ──────────────────────────────────────────────────
