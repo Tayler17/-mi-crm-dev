@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
+import Link from 'next/link';
 import {
   getContactLists, createContactList, updateContactList, deleteContactList,
   getContactListContacts, searchContactListContacts, addContactListContacts,
@@ -258,7 +259,18 @@ export default function ContactListsPage() {
   }
 
   return (
-    <div style={{ padding: 24 }}>
+    <div>
+      {/* Module sub-tabs: Contactos / Listas */}
+      <div style={{ display: 'flex', gap: 4, padding: '0 24px', borderBottom: '1px solid var(--border)' }}>
+        <Link href="/contacts" style={{ padding: '8px 14px', fontSize: 13, fontWeight: 600, borderBottom: '2px solid transparent', color: 'var(--text-muted)', textDecoration: 'none' }}>
+          👥 {i.contacts}
+        </Link>
+        <span style={{ padding: '8px 14px', fontSize: 13, fontWeight: 600, borderBottom: '2px solid var(--primary)', color: 'var(--primary)' }}>
+          📋 {lang === 'en' ? 'Lists' : 'Listas'}
+        </span>
+      </div>
+
+      <div style={{ padding: 24 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
         <div>
           <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>{i.contactListsTitle}</h1>
@@ -305,6 +317,7 @@ export default function ContactListsPage() {
 
       {showModal && <ListModal list={editing} onSave={handleSave} onClose={() => { setShowModal(false); setEditing(null); }} />}
       {detail && <ListDetail list={detail} onClose={() => setDetail(null)} onRefresh={refreshDetail} />}
+      </div>
     </div>
   );
 }

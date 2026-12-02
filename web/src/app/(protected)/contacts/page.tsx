@@ -541,6 +541,16 @@ export default function ContactsPage() {
         </div>
       )}
 
+      {/* Module sub-tabs: Contactos / Listas */}
+      <div style={{ display: 'flex', gap: 4, padding: '0 20px', borderBottom: '1px solid var(--border)' }}>
+        <span style={{ padding: '8px 14px', fontSize: 13, fontWeight: 600, borderBottom: '2px solid var(--primary)', color: 'var(--primary)' }}>
+          👥 {i.contacts}
+        </span>
+        <Link href="/contact-lists" style={{ padding: '8px 14px', fontSize: 13, fontWeight: 600, borderBottom: '2px solid transparent', color: 'var(--text-muted)', textDecoration: 'none' }}>
+          📋 {lang === 'en' ? 'Lists' : 'Listas'}
+        </Link>
+      </div>
+
       <div className="page-body">
         {error && <div className="error-msg">{error}</div>}
 
