@@ -22,6 +22,10 @@ export interface ToolContext {
   tenantId: string;
   /** Role of the caller (agent/admin/owner) — for gating destructive tools later. */
   role?: string;
+  /** Send a free-text WhatsApp message in an open conversation (provided by the caller that can send). */
+  sendText?: (conversationId: string, text: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Send an approved WhatsApp template (provided by the caller that can send). */
+  sendTemplate?: (args: { conversationId?: string; to?: string; name: string; lang?: string; params?: string[] }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export interface ToolDef {
@@ -1219,6 +1223,69 @@ export const CRM_TOOLS: ToolDef[] = [
       const rows = Array.isArray(res?.[0]) ? res[0] : res; // TypeORM pg: UPDATE…RETURNING → [rows,count]
       if (!rows?.length) return { ok: false, error: `No encontré la factura ${num}` };
       return { ok: true, invoice: rows[0] };
+    },
+  },
+  {
+    name: 'send_message',
+    description: 'Envía un mensaje de TEXTO LIBRE a un cliente en una conversación ABIERTA de WhatsApp. SOLO funciona dentro de la ventana de 24h de WhatsApp (desde el último mensaje del cliente); si está fuera, usa send_template. Acción SENSIBLE: describe a quién y qué vas a enviar y pide confirmación; solo tras el "sí" vuelve a llamar con confirm=true.',
+    parameters: { type: 'object', properties: {
+      conversation_id: { type: 'string', description: 'ID de la conversación, si lo tienes.' },
+      contact: { type: 'string', description: 'Si no tienes conversation_id: nombre/teléfono/email del cliente; se usa su conversación más reciente.' },
+      text: { type: 'string', description: 'El mensaje a enviar.' },
+      confirm: { type: 'boolean', description: 'true SOLO tras la confirmación explícita del usuario.' },
+    }, required: ['text'] },
+    sensitive: true,
+    handler: async (ctx, args) => {
+      if (!ctx.sendText) return { ok: false, error: 'El envío de mensajes no está disponible en este contexto.' };
+      const text = String(args.text ?? '').trim();
+      if (!text) return { ok: false, error: 'Falta el texto del mensaje.' };
+      let convId = String(args.conversation_id ?? '').trim();
+      if (!convId) {
+        const cq = String(args.contact ?? '').trim();
+        if (!cq) return { ok: false, error: 'Indica conversation_id o el contacto.' };
+        const [row] = await ctx.db.query(
+          `SELECT conv.id FROM conversations conv JOIN contacts c ON c.id = conv.contact_id
+            WHERE conv.tenant_id=$1 AND (c.full_name ILIKE $2 OR c.phone ILIKE $2 OR c.email ILIKE $2)
+            ORDER BY conv.last_message_at DESC NULLS LAST, conv.updated_at DESC LIMIT 1`,
+          [ctx.tenantId, `%${cq}%`],
+        ).catch(() => []);
+        if (!row) return { ok: false, error: `No encontré una conversación abierta para "${cq}".` };
+        convId = row.id;
+      }
+      return ctx.sendText(convId, text);
+    },
+  },
+  {
+    name: 'send_template',
+    description: 'Envía una PLANTILLA de WhatsApp aprobada a un cliente (para iniciar conversación o cuando ya pasaron 24h). Acción SENSIBLE: confirma antes (a quién, qué plantilla). Necesitas el nombre EXACTO de la plantilla aprobada y su idioma.',
+    parameters: { type: 'object', properties: {
+      contact: { type: 'string', description: 'Nombre/teléfono/email del cliente (se resuelve su teléfono y conversación).' },
+      to: { type: 'string', description: 'Teléfono directo, alternativa a contact.' },
+      template_name: { type: 'string', description: 'Nombre exacto de la plantilla aprobada.' },
+      lang: { type: 'string', description: 'Idioma de la plantilla, ej. es, en, en_US (default es).' },
+      params: { type: 'array', items: { type: 'string' }, description: 'Valores para {{1}},{{2}}… en orden, si la plantilla los lleva.' },
+      confirm: { type: 'boolean', description: 'true SOLO tras la confirmación explícita del usuario.' },
+    }, required: ['template_name'] },
+    sensitive: true,
+    handler: async (ctx, args) => {
+      if (!ctx.sendTemplate) return { ok: false, error: 'El envío de plantillas no está disponible en este contexto.' };
+      const name = String(args.template_name ?? '').trim();
+      if (!name) return { ok: false, error: 'Falta el nombre de la plantilla.' };
+      let to = String(args.to ?? '').trim();
+      let conversationId: string | undefined;
+      const cq = String(args.contact ?? '').trim();
+      if (!to && cq) {
+        const [row] = await ctx.db.query(
+          `SELECT c.phone, (SELECT v.id FROM conversations v WHERE v.contact_id=c.id AND v.tenant_id=$1 ORDER BY v.updated_at DESC LIMIT 1) AS conv_id
+             FROM contacts c WHERE c.tenant_id=$1 AND (c.full_name ILIKE $2 OR c.phone ILIKE $2 OR c.email ILIKE $2)
+            ORDER BY c.updated_at DESC LIMIT 1`,
+          [ctx.tenantId, `%${cq}%`],
+        ).catch(() => []);
+        if (!row?.phone) return { ok: false, error: `No encontré el teléfono de "${cq}".` };
+        to = row.phone; conversationId = row.conv_id || undefined;
+      }
+      if (!to) return { ok: false, error: 'Indica el contacto o el teléfono de destino.' };
+      return ctx.sendTemplate({ to, name, lang: String(args.lang || 'es'), params: Array.isArray(args.params) ? args.params.map(String) : [], conversationId });
     },
   },
   {
