@@ -1374,6 +1374,10 @@ export default function ContentPage() {
   const [deleting,  setDeleting]  = useState<string | null>(null);
   const [duping,    setDuping]    = useState<string | null>(null);
   const [actioning, setActioning] = useState<string | null>(null);
+  const [viewError, setViewError] = useState<ContentPost | null>(null);
+  const [rescheduleFor, setRescheduleFor] = useState<ContentPost | null>(null);
+  const [rescheduleAt,  setRescheduleAt]  = useState('');
+  const [rescheduleBusy, setRescheduleBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1419,6 +1423,46 @@ export default function ContentPage() {
       setPosts((prev) => prev.map((p) => p.id === updated.id ? updated : p));
     } catch { /* silent */ }
     finally { setActioning(null); }
+  }
+
+  // Publish NOW / Retry: re-enqueue the publish job immediately (approved + no future
+  // schedule). This actually (re)publishes to the connected network instead of just
+  // flipping the status flag. The job finishes async, so we reload shortly after.
+  async function handlePublishNow(id: string) {
+    setActioning(id);
+    try {
+      const updated = await updateContentPost(id, { status: 'approved', scheduledAt: null as any });
+      setPosts((prev) => prev.map((p) => p.id === updated.id ? updated : p));
+      setTimeout(() => { load(); }, 2500);
+    } catch (e: any) {
+      alert(e?.message || 'No se pudo publicar.');
+    } finally { setActioning(null); }
+  }
+
+  // Quick reschedule from the list without opening the full editor.
+  async function handleReschedule() {
+    if (!rescheduleFor) return;
+    setRescheduleBusy(true);
+    try {
+      const iso = rescheduleAt ? new Date(rescheduleAt).toISOString() : null;
+      const updated = await updateContentPost(rescheduleFor.id, { scheduledAt: iso as any });
+      setPosts((prev) => prev.map((p) => p.id === updated.id ? updated : p));
+      setRescheduleFor(null); setRescheduleAt('');
+    } catch (e: any) {
+      alert(e?.message || 'No se pudo reprogramar.');
+    } finally { setRescheduleBusy(false); }
+  }
+
+  function openReschedule(p: ContentPost) {
+    setRescheduleFor(p);
+    // Prefill from current scheduledAt in local datetime-local format
+    if (p.scheduledAt) {
+      const d = new Date(p.scheduledAt);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      setRescheduleAt(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`);
+    } else {
+      setRescheduleAt('');
+    }
   }
 
   async function handleDuplicate(p: ContentPost) {
@@ -1588,12 +1632,12 @@ export default function ContentPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {statusBadge(p.status, STATUS_MAP)}
                 {p.errorMessage && (
-                  <span title={p.errorMessage} style={{
+                  <button type="button" title="Ver detalle del error" onClick={() => setViewError(p)} style={{
                     fontSize: 10, padding: '2px 6px', borderRadius: 4,
                     background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca',
-                    cursor: 'help', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    display: 'block',
-                  }}>⚠️ Error al publicar</span>
+                    cursor: 'pointer', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    display: 'block', textAlign: 'left',
+                  }}>⚠️ Error — ver</button>
                 )}
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1625,7 +1669,18 @@ export default function ContentPage() {
                   style={{ fontSize: 11, padding: '3px 8px', opacity: duping === p.id ? 0.5 : 1 }}
                   onClick={() => handleDuplicate(p)}
                   disabled={duping === p.id}
+                  title="Duplicar"
                 >⎘</button>
+
+                {/* Reschedule — for not-yet-published posts */}
+                {p.status !== 'published' && (
+                  <button
+                    className="btn btn-secondary"
+                    style={{ fontSize: 11, padding: '3px 8px' }}
+                    onClick={() => openReschedule(p)}
+                    title="Reprogramar fecha/hora"
+                  >🕐</button>
+                )}
 
                 {/* Approve — for draft / pending_review */}
                 {(p.status === 'draft' || p.status === 'pending_review') && (
@@ -1634,17 +1689,19 @@ export default function ContentPage() {
                     style={{ fontSize: 11, padding: '3px 8px', color: '#2563eb', opacity: actioning === p.id ? 0.5 : 1 }}
                     disabled={actioning === p.id}
                     onClick={() => handleQuickStatus(p.id, 'approved')}
+                    title={i.contentApprove}
                   >{i.contentApprove}</button>
                 )}
 
-                {/* Publish now — for approved posts */}
+                {/* Publish now / Retry — for approved posts */}
                 {p.status === 'approved' && (
                   <button
                     className="btn btn-secondary"
-                    style={{ fontSize: 11, padding: '3px 8px', color: '#16a34a', opacity: actioning === p.id ? 0.5 : 1 }}
+                    style={{ fontSize: 11, padding: '3px 8px', color: p.errorMessage ? '#d97706' : '#16a34a', opacity: actioning === p.id ? 0.5 : 1, fontWeight: 600 }}
                     disabled={actioning === p.id}
-                    onClick={() => handleQuickStatus(p.id, 'published')}
-                  >🚀</button>
+                    onClick={() => handlePublishNow(p.id)}
+                    title={p.errorMessage ? 'Reintentar publicación' : 'Publicar ahora'}
+                  >{actioning === p.id ? '…' : p.errorMessage ? '↻ Reintentar' : '🚀'}</button>
                 )}
 
                 <button
@@ -1686,6 +1743,65 @@ export default function ContentPage() {
                 style={{ background: '#ef4444', borderColor: '#ef4444' }}
                 onClick={() => handleDelete(deleting)}
               >{i.delete}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Publish error detail */}
+      {viewError && (
+        <div className="modal-overlay" onClick={() => setViewError(null)}>
+          <div className="modal" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title">⚠️ Error al publicar</h2>
+              <button className="modal-close" onClick={() => setViewError(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 8 }}>{viewError.title}</div>
+              <div style={{ fontSize: 13, padding: 12, background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', borderRadius: 8, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {viewError.errorMessage}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 10 }}>
+                Corrige la causa (conexión de la red, permisos, contenido) y pulsa <strong>↻ Reintentar</strong>.
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-secondary" onClick={() => setViewError(null)}>{i.close}</button>
+              <button className="btn btn-primary" disabled={actioning === viewError.id}
+                onClick={() => { const id = viewError.id; setViewError(null); handlePublishNow(id); }}>
+                ↻ Reintentar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick reschedule */}
+      {rescheduleFor && (
+        <div className="modal-overlay" onClick={() => setRescheduleFor(null)}>
+          <div className="modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title">🕐 Reprogramar</h2>
+              <button className="modal-close" onClick={() => setRescheduleFor(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 10 }}>{rescheduleFor.title}</div>
+              <label className="form-label">Fecha y hora de publicación</label>
+              <input type="datetime-local" className="form-input" value={rescheduleAt}
+                onChange={(e) => setRescheduleAt(e.target.value)} />
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
+                Déjalo vacío para quitar la programación. Si el post está <strong>aprobado</strong>, se reprograma el envío automático.
+              </div>
+            </div>
+            <div className="modal-footer">
+              {rescheduleAt && (
+                <button className="btn btn-ghost" style={{ marginRight: 'auto', color: 'var(--danger)' }}
+                  onClick={() => setRescheduleAt('')}>Quitar fecha</button>
+              )}
+              <button className="btn btn-secondary" onClick={() => setRescheduleFor(null)}>{i.cancel}</button>
+              <button className="btn btn-primary" disabled={rescheduleBusy} onClick={handleReschedule}>
+                {rescheduleBusy ? '…' : i.save}
+              </button>
             </div>
           </div>
         </div>
