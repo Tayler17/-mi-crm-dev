@@ -5,7 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import {
   getDealDetail, updateDeal, deleteDeal, updateDealStage,
   getPipelineStages, getCallBots, initiateCall,
-  getContacts, getCompanies, createConnectPaymentLink, listInvoices,
+  getContacts, getCompanies, createConnectPaymentLink, listInvoices, setInvoiceDeal,
   type DealDetail, type PipelineStage, type CallBot, type InvoiceListRow,
 } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
@@ -423,6 +423,31 @@ export default function DealDetailPage() {
   const [showPayment, setShowPayment] = useState(false);
   const [expandedTranscript, setExpandedTranscript] = useState<string | null>(null);
   const [invoices, setInvoices] = useState<InvoiceListRow[]>([]);
+  // Link an existing (e.g. tscouriers) invoice to this deal, instead of creating a duplicate.
+  const [showLinkInv, setShowLinkInv]     = useState(false);
+  const [linkCandidates, setLinkCandidates] = useState<InvoiceListRow[]>([]);
+  const [linkLoading, setLinkLoading]     = useState(false);
+  const [linkBusy, setLinkBusy]           = useState<string | null>(null);
+
+  async function openLinkInvoice(contactId?: string | null) {
+    if (!contactId) { setError('Este deal no tiene contacto, no hay facturas que vincular.'); return; }
+    setShowLinkInv(true);
+    setLinkLoading(true);
+    try {
+      const list = await listInvoices({ contactId });
+      setLinkCandidates(list.filter((inv) => inv.deal_id !== id)); // not already on this deal
+    } catch { setLinkCandidates([]); }
+    finally { setLinkLoading(false); }
+  }
+  async function linkInvoiceToDeal(invId: string) {
+    setLinkBusy(invId);
+    try {
+      await setInvoiceDeal(invId, id);
+      setInvoices(await listInvoices({ dealId: id }));
+      setShowLinkInv(false);
+    } catch (e: any) { setError(e?.message || 'No se pudo vincular la factura'); }
+    finally { setLinkBusy(null); }
+  }
 
   const dealStatusLabels: Record<string, string> = {
     open: i.ctctDealActive, active: i.ctctDealActive,
@@ -568,8 +593,35 @@ export default function DealDetailPage() {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <span style={{ fontWeight: 600, fontSize: 14 }}>Facturas</span>
-            <a className="btn btn-primary" style={{ fontSize: 12 }} href={`/invoices?new=1&deal_id=${id}`}>+ Nueva factura</a>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-secondary" style={{ fontSize: 12 }}
+                onClick={() => openLinkInvoice(detail?.deal?.contact?.id)}>🔗 Vincular existente</button>
+              <a className="btn btn-primary" style={{ fontSize: 12 }} href={`/invoices?new=1&deal_id=${id}`}>+ Nueva factura</a>
+            </div>
           </div>
+          {showLinkInv && (
+            <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, marginBottom: 12, background: 'var(--surface)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Vincular una factura existente de este contacto</span>
+                <button className="btn btn-secondary" style={{ fontSize: 12 }} onClick={() => setShowLinkInv(false)}>✕</button>
+              </div>
+              {linkLoading ? (
+                <div style={{ color: 'var(--text-muted)', fontSize: 12, textAlign: 'center', padding: 12 }}>Cargando…</div>
+              ) : linkCandidates.length === 0 ? (
+                <div style={{ color: 'var(--text-muted)', fontSize: 12, textAlign: 'center', padding: 12 }}>No hay facturas de este contacto sin vincular.</div>
+              ) : linkCandidates.map((inv) => (
+                <div key={inv.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 12 }}>
+                    <b>{inv.number || 'Borrador'}</b>
+                    {inv.source && inv.external_id ? <span style={{ marginLeft: 6, fontSize: 10, color: '#3730a3', background: '#eef2ff', padding: '1px 5px', borderRadius: 99 }}>🔗 {inv.source}</span> : null}
+                    <span style={{ color: 'var(--text-muted)', marginLeft: 6 }}>{formatMoney(inv.total_minor, inv.currency)}{inv.deal_title ? ` · en: ${inv.deal_title}` : ''}</span>
+                  </div>
+                  <button className="btn btn-primary" style={{ fontSize: 11, padding: '3px 10px' }} disabled={linkBusy === inv.id}
+                    onClick={() => linkInvoiceToDeal(inv.id)}>{linkBusy === inv.id ? '…' : 'Vincular'}</button>
+                </div>
+              ))}
+            </div>
+          )}
           {invoices.length === 0 ? (
             <div style={{ color: 'var(--text-muted)', fontSize: 13, textAlign: 'center', padding: 20 }}>Sin facturas para este deal.</div>
           ) : invoices.map((inv) => (
