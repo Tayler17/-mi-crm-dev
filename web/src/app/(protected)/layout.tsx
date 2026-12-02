@@ -95,6 +95,7 @@ const NAV: { href: string; label: string; icon: string; minRole?: Role; group: N
   // ── Core CRM ──
   { group: '🧩 CORE CRM',      href: '/dashboard',        label: 'Dashboard',            icon: '⊞' },
   { group: '🧩 CORE CRM',      href: '/contacts',         label: 'Contactos',            icon: '👥' },
+  { group: '🧩 CORE CRM',      href: '/contact-lists',    label: 'Listas de Contactos',  icon: '📋', minRole: 'admin' },
   { group: '🧩 CORE CRM',      href: '/companies',        label: 'Empresas',             icon: '🏢' },
   { group: '🧩 CORE CRM',      href: '/deals',            label: 'Deals',                icon: '💼' },
   { group: '🧩 CORE CRM',      href: '/invoices',         label: 'Facturas',             icon: '🧾' },
@@ -117,7 +118,6 @@ const NAV: { href: string; label: string; icon: string; minRole?: Role; group: N
   { group: '📢 MARKETING',     href: '/campaigns',        label: 'Campañas',             icon: '📣', minRole: 'admin' },
   { group: '📢 MARKETING',     href: '/content',          label: 'Marketing Content',    icon: '📝', minRole: 'admin' },
   { group: '📢 MARKETING',     href: '/blog-admin',       label: 'Blog / Noticias',      icon: '📰', minRole: 'owner' },
-  { group: '📢 MARKETING',     href: '/contact-lists',    label: 'Listas de Contactos',  icon: '📋', minRole: 'admin' },
   // ── Configuración ──
   { group: '⚙️ CONFIGURACIÓN', href: '/connections',      label: 'Conexiones',           icon: '🔌', minRole: 'admin' },
   { group: '⚙️ CONFIGURACIÓN', href: '/integrations',     label: 'Integraciones',        icon: '🧩', minRole: 'admin' },

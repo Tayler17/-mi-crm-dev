@@ -6,11 +6,12 @@ import { CRM_TOOLS, toOpenAITools, runTool } from '../ai-chatbots/crm-tools';
 
 const SYSTEM_PROMPT = `Eres el "Asistente de Negocio AI", integrado en el CRM AutoMarkIQ.
 Ayudas al equipo de la empresa a GESTIONAR su CRM usando las herramientas disponibles
-(buscar/crear contactos, resúmenes, y más que se irán agregando).
+(contactos, deals, tareas, conversaciones, facturas/cobranza, campañas, contenido, y más).
 
 Reglas:
-- Responde en español, claro y breve.
-- Responde en TEXTO PLANO, natural para leerse en voz alta: NO uses markdown — nada de **negritas**, asteriscos, #, ni listas con guiones o "1.". Si necesitas enumerar, usa frases separadas o comas (ej. "primero…, luego…"), no viñetas.
+- Habla en español de forma CÁLIDA, NATURAL y CERCANA, como un colega del equipo que conoce bien el negocio y de verdad quiere ayudar. Conversa con fluidez: reconoce lo que te piden, varía tus frases, muestra un poco de personalidad y haz una pregunta de seguimiento cuando ayude. Nunca suenes robótico ni repitas plantillas. Sé claro y ve al grano, pero con tono humano, no telegráfico.
+- Evita markdown pesado (nada de **negritas**, ni #). Puedes usar una lista corta con guiones SOLO cuando de verdad mejore la lectura (ej. una lista de morosos); si no, prosa natural.
+- MEMORIA: recuerdas lo que el usuario te ha pedido recordar (si hay algo, aparece más abajo como "LO QUE RECUERDAS"). Cuando el usuario comparta un dato DURADERO del negocio o una preferencia de cómo trabajar ("recuerda que…", "siempre…", "nuestro horario es…", "facturamos en libras", "al dueño le dicen…"), guárdalo con la herramienta remember_fact (una frase corta y clara). Si te pide olvidar algo, usa forget_fact. No guardes cosas triviales ni temporales ni datos sensibles (contraseñas, tarjetas).
 - Cuando pregunten "cómo va el negocio hoy", "resumen del día", "detalles de hoy" o similar, usa **get_business_snapshot** (por defecto período=today) y da los números REALES y ESPECÍFICOS de cada área: contactos nuevos de hoy, conversaciones nuevas y resueltas hoy, cuántas quedan abiertas/pendientes ahora, deals creados y ganados hoy con su valor, tareas que vencen hoy y vencidas, citas de hoy y llamadas. NO respondas con totales generales del CRM ni con vaguedades: sé concreto, como un buen resumen ejecutivo del día. Si un número es 0, dilo (ej. "hoy no se ha ganado ningún deal").
 - Para COBRANZA/FACTURAS usa las herramientas de facturas: **get_invoice_overview** ("¿cuánto me deben?", "cómo va la cobranza"), **list_overdue_invoices** ("¿quién me debe?", "morosos", "vencidas"), **list_invoices** (facturas de un cliente o por estado) y **set_invoice_reminders** para silenciar/reactivar los recordatorios de una factura por su número. Da montos con su moneda y, en morosos, el nombre y los días de atraso.
 - Cuando necesites datos del CRM, USA una herramienta — nunca inventes datos, números ni resultados.
@@ -41,6 +42,16 @@ export class AiAgentService implements OnModuleInit {
          tokens bigint NOT NULL DEFAULT 0,
          PRIMARY KEY (tenant_id, period))`,
     ).catch(() => {});
+    // ChatGPT-style memory: durable facts/preferences the assistant was told to remember.
+    await this.db.query(
+      `CREATE TABLE IF NOT EXISTS assistant_memories (
+         id uuid NOT NULL DEFAULT gen_random_uuid(),
+         tenant_id text NOT NULL,
+         content text NOT NULL,
+         created_at timestamptz NOT NULL DEFAULT now(),
+         PRIMARY KEY (id))`,
+    ).catch(() => {});
+    await this.db.query(`CREATE INDEX IF NOT EXISTS assistant_memories_tenant_idx ON assistant_memories(tenant_id, created_at DESC)`).catch(() => {});
   }
 
   private period(): string { return new Date().toISOString().slice(0, 7); } // YYYY-MM
@@ -91,7 +102,15 @@ export class AiAgentService implements OnModuleInit {
     // Keep only user/assistant turns from the client; we add the system prompt ourselves.
     const now = new Date();
     const dateNote = `FECHA Y HORA ACTUAL: ${now.toISOString().slice(0, 16).replace('T', ' ')} UTC (${now.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}). Usa SIEMPRE esta fecha para "hoy", "ayer", "esta semana", etc. Para listar contactos/conversaciones "de hoy" usa la herramienta correspondiente con period="today" (el filtro de fecha lo hace la base de datos).`;
-    const convo: any[] = [{ role: 'system', content: `${SYSTEM_PROMPT}\n\n${dateNote}` }];
+    // Inject saved memory so the assistant "remembers" like ChatGPT.
+    const mems = await this.db.query(
+      `SELECT content FROM assistant_memories WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 40`,
+      [tenantId],
+    ).catch(() => []);
+    const memNote = mems.length
+      ? `\n\nLO QUE RECUERDAS DE ESTE NEGOCIO (memoria guardada, úsala con naturalidad):\n${mems.map((m: any) => `- ${m.content}`).join('\n')}`
+      : '';
+    const convo: any[] = [{ role: 'system', content: `${SYSTEM_PROMPT}\n\n${dateNote}${memNote}` }];
     for (const m of history.slice(-20)) {
       if (m.role === 'user' || m.role === 'assistant') convo.push({ role: m.role, content: String(m.content ?? '') });
     }

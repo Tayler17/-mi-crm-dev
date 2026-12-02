@@ -383,6 +383,9 @@ export class ContentService implements OnModuleInit {
     const brand = await this.buildBrandContext(tenantId);
     if (brand) prompt = brand + prompt;
 
+    // Hard output contract: the result must be the post itself, never a plan or preamble.
+    prompt += `\n\n⚠️ FORMATO DE SALIDA (obligatorio): Devuelve ÚNICAMENTE el texto final del post, listo para copiar y publicar. PROHIBIDO: introducciones o acuses ("Entendido", "Claro", "Aquí tienes"), explicar lo que harás, hacer un plan por días, o usar encabezados como "Objetivo:", "Canal recomendado:", "Texto final:". Solo el contenido del post, nada más.`;
+
     // ── Call the configured AI provider ──────────────────────────────────────
     if (platformAI.provider === 'openai') {
       const res = await axios.post(
@@ -395,7 +398,7 @@ export class ContentService implements OnModuleInit {
         },
         { headers: { Authorization: `Bearer ${platformAI.apiKey}` }, timeout: 25000 },
       );
-      const body = res.data.choices?.[0]?.message?.content?.trim();
+      const body = this.cleanGeneratedBody(res.data.choices?.[0]?.message?.content ?? '');
       return body ? { body, promptName } : null;
     }
 
@@ -409,7 +412,7 @@ export class ContentService implements OnModuleInit {
         },
         { headers: { 'x-api-key': platformAI.apiKey, 'anthropic-version': '2023-06-01' }, timeout: 25000 },
       );
-      const body = res.data.content?.[0]?.text?.trim();
+      const body = this.cleanGeneratedBody(res.data.content?.[0]?.text ?? '');
       return body ? { body, promptName } : null;
     }
 
@@ -419,11 +422,24 @@ export class ContentService implements OnModuleInit {
         { contents: [{ parts: [{ text: prompt }] }] },
         { timeout: 25000 },
       );
-      const body = res.data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      const body = this.cleanGeneratedBody(res.data.candidates?.[0]?.content?.parts?.[0]?.text ?? '');
       return body ? { body, promptName } : null;
     }
 
     return null;
+  }
+
+  /** Strip any conversational preamble / plan scaffolding the model may add, leaving just the post. */
+  private cleanGeneratedBody(raw: string): string {
+    let t = String(raw ?? '').trim();
+    // If the real post was wrapped after a "Texto final … :" label, keep what follows.
+    const m = t.match(/texto final[^\n:]*:\s*([\s\S]+)$/i);
+    if (m && m[1].trim().length > 20) t = m[1].trim();
+    // Drop a leading acknowledgment line ("Entendido…", "Claro…", "Aquí tienes…").
+    t = t.replace(/^\s*(claro|entendido|por supuesto|perfecto|aqu[ií] tienes|aqu[ií] est[áa])\b[^\n]*\n+/i, '').trim();
+    // Unwrap if the whole post is wrapped in quotes.
+    if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('“') && t.endsWith('”'))) t = t.slice(1, -1).trim();
+    return t;
   }
 
   private buildGenerationPrompt(dto: GenerateContentDto): string {
