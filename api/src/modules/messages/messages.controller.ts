@@ -447,6 +447,23 @@ export class MessagesController {
     }
   }
 
+  /** Wrap a plain-text reply in a clean, responsive HTML email so it reads like a real email,
+   *  not a bare chat line. The plain text stays as the multipart fallback. */
+  private renderEmailHtml(raw: string, fromName: string): string {
+    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const paras = esc(raw)
+      .split(/\n{2,}/)
+      .map((p) => `<p style="margin:0 0 14px;">${p.replace(/\n/g, '<br>')}</p>`)
+      .join('');
+    const year = new Date().getFullYear();
+    return `<!doctype html><html><body style="margin:0;background:#f4f5f7;">`
+      + `<div style="background:#f4f5f7;padding:24px 12px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">`
+      + `<div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e5e7eb;">`
+      + `<div style="padding:26px 30px;color:#1f2937;font-size:15px;line-height:1.65;">${paras}</div>`
+      + `<div style="padding:14px 30px;background:#f9fafb;border-top:1px solid #eef0f2;color:#9ca3af;font-size:12px;line-height:1.5;">${esc(fromName)} · ${year}</div>`
+      + `</div></div></body></html>`;
+  }
+
   private async deliverOutbound(conversationId: string, tenantId: string, text: string, contentType = 'text', messageId?: string, replyToMessageId?: string) {
     if (!text) return;
     // Defensive: any body that points at an uploaded file ("/uploads/...") is a
@@ -691,7 +708,7 @@ export class MessagesController {
               to: toEmail,
               subject,
               text: textBody || ' ',
-              html: textBody ? textBody.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>') : undefined,
+              html: textBody ? this.renderEmailHtml(textBody, fromName) : undefined,
               attachments,
               ...threadRefs,
             });
@@ -711,7 +728,7 @@ export class MessagesController {
             to: toEmail,
             subject,
             text: textBody || ' ',
-            html: textBody ? textBody.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>') : undefined,
+            html: textBody ? this.renderEmailHtml(textBody, fromName) : undefined,
             attachments,
             messageId: info?.messageId,
             ...threadRefs,
