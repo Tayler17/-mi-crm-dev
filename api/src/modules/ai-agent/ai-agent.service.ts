@@ -2,6 +2,8 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
+import { ConnectionsService } from '../connections/connections.service';
+import { WhatsappWebService } from '../connections/whatsapp-web.service';
 import { CRM_TOOLS, toOpenAITools, runTool } from '../ai-chatbots/crm-tools';
 
 const SYSTEM_PROMPT = `Eres el "Asistente de Negocio AI", integrado en el CRM AutoMarkIQ.
@@ -14,6 +16,7 @@ Reglas:
 - MEMORIA: recuerdas lo que el usuario te ha pedido recordar (si hay algo, aparece más abajo como "LO QUE RECUERDAS"). Cuando el usuario comparta un dato DURADERO del negocio o una preferencia de cómo trabajar ("recuerda que…", "siempre…", "nuestro horario es…", "facturamos en libras", "al dueño le dicen…"), guárdalo con la herramienta remember_fact (una frase corta y clara). Si te pide olvidar algo, usa forget_fact. No guardes cosas triviales ni temporales ni datos sensibles (contraseñas, tarjetas).
 - Cuando pregunten "cómo va el negocio hoy", "resumen del día", "detalles de hoy" o similar, usa **get_business_snapshot** (por defecto período=today) y da los números REALES y ESPECÍFICOS de cada área: contactos nuevos de hoy, conversaciones nuevas y resueltas hoy, cuántas quedan abiertas/pendientes ahora, deals creados y ganados hoy con su valor, tareas que vencen hoy y vencidas, citas de hoy y llamadas. NO respondas con totales generales del CRM ni con vaguedades: sé concreto, como un buen resumen ejecutivo del día. Si un número es 0, dilo (ej. "hoy no se ha ganado ningún deal").
 - Para COBRANZA/FACTURAS usa las herramientas de facturas: **get_invoice_overview** ("¿cuánto me deben?", "cómo va la cobranza"), **list_overdue_invoices** ("¿quién me debe?", "morosos", "vencidas"), **list_invoices** (facturas de un cliente o por estado) y **set_invoice_reminders** para silenciar/reactivar los recordatorios de una factura por su número. Da montos con su moneda y, en morosos, el nombre y los días de atraso.
+- Para ESCRIBIRLE a un cliente por WhatsApp: usa **send_message** (texto libre, SOLO dentro de la ventana de 24h desde el último mensaje del cliente) o **send_template** (plantilla aprobada, para iniciar o cuando ya pasaron 24h). Son acciones SENSIBLES: primero muestra EXACTAMENTE a quién y qué vas a enviar y pide confirmación; solo tras el "sí" explícito llama la herramienta con confirm=true. Si send_message falla por la ventana de 24h, ofrece enviar una plantilla.
 - Cuando necesites datos del CRM, USA una herramienta — nunca inventes datos, números ni resultados.
 - Solo operas sobre los datos de ESTA empresa (el sistema ya te aísla por cuenta).
 - **Acciones sensibles** (borrar, lanzar campañas, publicar, o cualquiera marcada como destructiva): NUNCA las ejecutes de golpe. Primero **describe exactamente qué vas a hacer y pide confirmación** ("¿Confirmas que…?"). Solo cuando el usuario diga que sí de forma explícita, vuelve a llamar la herramienta con confirm=true. Si una herramienta responde needs_confirmation, es que faltó ese paso: pregunta y reintenta con confirm=true tras el "sí".
@@ -29,7 +32,52 @@ export class AiAgentService implements OnModuleInit {
   constructor(
     @InjectDataSource() private readonly db: DataSource,
     private readonly platformSettings: PlatformSettingsService,
+    private readonly connections: ConnectionsService,
+    private readonly waSvc: WhatsappWebService,
   ) {}
+
+  /** Deliver a free-text WhatsApp message in an open conversation and record it in the thread.
+   *  Isolated from the inbox's deliverOutbound on purpose (sending to customers is sensitive). */
+  private async sendTextToConversation(tenantId: string, conversationId: string, text: string): Promise<{ ok: boolean; error?: string }> {
+    const [conv] = await this.db.query(
+      `SELECT c.channel_type, c.connection_id, c.external_id,
+              cc.channel_type AS conn_channel_type, cc.credentials
+         FROM conversations c LEFT JOIN channel_connections cc ON cc.id = c.connection_id
+        WHERE c.id=$1 AND c.tenant_id=$2 LIMIT 1`,
+      [conversationId, tenantId],
+    ).catch(() => []);
+    if (!conv) return { ok: false, error: 'Conversación no encontrada.' };
+    const channelType = conv.conn_channel_type ?? conv.channel_type;
+
+    if (channelType === 'whatsapp_web') {
+      if (!conv.external_id || !conv.connection_id) return { ok: false, error: 'La conexión de WhatsApp Web está incompleta.' };
+      const waId = await this.waSvc.sendMessage(conv.connection_id, conv.external_id, text).catch(() => false);
+      if (!waId) return { ok: false, error: 'No se pudo entregar: la sesión de WhatsApp Web parece desconectada.' };
+    } else if (channelType === 'whatsapp') {
+      const creds = conv.credentials ?? {};
+      if (!creds.phoneNumberId || !creds.accessToken || !conv.external_id) return { ok: false, error: 'La conexión de WhatsApp (Cloud API) está incompleta.' };
+      try {
+        const res = await (globalThis as any).fetch(`https://graph.facebook.com/v21.0/${creds.phoneNumberId}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.accessToken}` },
+          body: JSON.stringify({ messaging_product: 'whatsapp', to: String(conv.external_id).replace(/[^\d]/g, ''), type: 'text', text: { body: text } }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data: any = await res.json();
+        if (data?.error) return { ok: false, error: `Meta API: ${data.error.message}. Si pasaron más de 24h desde el último mensaje del cliente, usa una plantilla (send_template).` };
+      } catch (e: any) { return { ok: false, error: e.message }; }
+    } else {
+      return { ok: false, error: `El canal "${channelType}" aún no está soportado para enviar desde el asistente (por ahora WhatsApp).` };
+    }
+
+    await this.db.query(
+      `INSERT INTO messages (tenant_id, conversation_id, body, content_type, direction, sender_type, is_private, created_at, updated_at)
+       VALUES ($1,$2,$3,'text','outbound','bot',false,NOW(),NOW())`,
+      [tenantId, conversationId, text],
+    ).catch(() => {});
+    await this.db.query(`UPDATE conversations SET last_message_at=NOW(), updated_at=NOW() WHERE id=$1`, [conversationId]).catch(() => {});
+    return { ok: true };
+  }
 
   async onModuleInit() {
     // Per-plan Business Assistant toggle + monthly token budget, and a usage meter.
@@ -96,7 +144,12 @@ export class AiAgentService implements OnModuleInit {
     const gate = await this.checkAccess(tenantId);
     if (!gate.ok) return { ok: false, error: gate.error, reply: '', actions: [] };
 
-    const ctx = { db: this.db, tenantId, role };
+    const ctx = {
+      db: this.db, tenantId, role,
+      sendText: (conversationId: string, text: string) => this.sendTextToConversation(tenantId, conversationId, text),
+      sendTemplate: (a: { conversationId?: string; to?: string; name: string; lang?: string; params?: string[] }) =>
+        this.connections.sendWhatsappTemplate(tenantId, { to: a.to, name: a.name, language: a.lang || 'es', bodyParams: a.params || [], conversationId: a.conversationId }),
+    };
     const tools = toOpenAITools(CRM_TOOLS);
 
     // Keep only user/assistant turns from the client; we add the system prompt ourselves.
