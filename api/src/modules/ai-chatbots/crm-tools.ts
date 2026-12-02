@@ -26,6 +26,8 @@ export interface ToolContext {
   sendText?: (conversationId: string, text: string) => Promise<{ ok: boolean; error?: string }>;
   /** Send an approved WhatsApp template (provided by the caller that can send). */
   sendTemplate?: (args: { conversationId?: string; to?: string; name: string; lang?: string; params?: string[] }) => Promise<{ ok: boolean; error?: string }>;
+  /** Trigger the invoice payment-reminder bot now (provided by the caller that has it). */
+  runInvoiceReminders?: () => Promise<any>;
 }
 
 export interface ToolDef {
@@ -1223,6 +1225,45 @@ export const CRM_TOOLS: ToolDef[] = [
       const rows = Array.isArray(res?.[0]) ? res[0] : res; // TypeORM pg: UPDATE…RETURNING → [rows,count]
       if (!rows?.length) return { ok: false, error: `No encontré la factura ${num}` };
       return { ok: true, invoice: rows[0] };
+    },
+  },
+  {
+    name: 'get_attention_items',
+    description: 'Lista PRIORIZADA de lo que necesita atención ahora: facturas vencidas (cantidad + monto), deals estancados sin actividad (con los más viejos), conversaciones esperando respuesta, y tareas vencidas o que vencen hoy. Úsalo para "¿qué atiendo hoy?", "¿qué tengo pendiente?", "¿qué necesita atención?", "¿por dónde empiezo?".',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: async (ctx) => {
+      const q = (sql: string): Promise<any[]> => ctx.db.query(sql, [ctx.tenantId]).catch(() => []);
+      const [overdue, stale, staleTop, conv, tasks] = await Promise.all([
+        q(`SELECT COUNT(*)::int count, ROUND(COALESCE(SUM(total_minor-amount_paid_minor),0)/100.0,2) amount
+             FROM invoices WHERE tenant_id=$1 AND financial_status IN ('issued','partially_paid')
+               AND due_date IS NOT NULL AND due_date::date < current_date`),
+        q(`SELECT COUNT(*)::int count FROM deals WHERE tenant_id=$1 AND status NOT IN ('won','lost') AND updated_at < now() - interval '7 days'`),
+        q(`SELECT d.title, (current_date - d.updated_at::date) AS days_stale, d.value, d.currency
+             FROM deals d WHERE d.tenant_id=$1 AND d.status NOT IN ('won','lost') AND d.updated_at < now() - interval '7 days'
+            ORDER BY d.updated_at ASC LIMIT 5`),
+        q(`SELECT COUNT(*) FILTER (WHERE status='open')::int open, COUNT(*) FILTER (WHERE status='pending')::int pending FROM conversations WHERE tenant_id=$1`),
+        q(`SELECT COUNT(*) FILTER (WHERE status='pending' AND due_date::date=current_date)::int due_today,
+                  COUNT(*) FILTER (WHERE status='pending' AND due_date::date<current_date)::int overdue
+             FROM tasks WHERE tenant_id=$1`),
+      ]);
+      return {
+        ok: true,
+        overdue_invoices: overdue[0] ?? { count: 0, amount: 0 },
+        stale_deals: { count: stale[0]?.count ?? 0, oldest: staleTop },
+        conversations_waiting: conv[0] ?? { open: 0, pending: 0 },
+        tasks: tasks[0] ?? { due_today: 0, overdue: 0 },
+      };
+    },
+  },
+  {
+    name: 'run_invoice_reminders',
+    description: 'Dispara AHORA el bot de recordatorios de cobro: envía los recordatorios configurados por WhatsApp a las facturas impagas (respeta las silenciadas y no duplica). Úsalo para "manda los recordatorios ahora", "recuérdale a todos los morosos". Acción SENSIBLE: describe que vas a enviar recordatorios a los morosos y pide confirmación; solo tras el "sí" llama con confirm=true.',
+    parameters: { type: 'object', properties: { confirm: { type: 'boolean', description: 'true SOLO tras la confirmación explícita del usuario.' } }, required: [] },
+    sensitive: true,
+    handler: async (ctx) => {
+      if (!ctx.runInvoiceReminders) return { ok: false, error: 'No disponible en este contexto.' };
+      const result = await ctx.runInvoiceReminders();
+      return { ok: true, result };
     },
   },
   {

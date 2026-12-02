@@ -11,6 +11,6 @@ import { ConnectionsModule } from '../connections/connections.module';
   imports: [BillingModule, SettingsModule, ConnectionsModule],
   controllers: [InvoicesController, InvoiceWebhooksController],
   providers: [InvoicesService, InvoiceReminderService],
-  exports: [InvoicesService],
+  exports: [InvoicesService, InvoiceReminderService],
 })
 export class InvoicesModule {}

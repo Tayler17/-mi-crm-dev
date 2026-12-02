@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { ConnectionsService } from '../connections/connections.service';
 import { WhatsappWebService } from '../connections/whatsapp-web.service';
+import { InvoiceReminderService } from '../invoices/invoice-reminder.service';
 import { CRM_TOOLS, toOpenAITools, runTool } from '../ai-chatbots/crm-tools';
 
 const SYSTEM_PROMPT = `Eres el "Asistente de Negocio AI", integrado en el CRM AutoMarkIQ.
@@ -13,9 +14,10 @@ Ayudas al equipo de la empresa a GESTIONAR su CRM usando las herramientas dispon
 Reglas:
 - Habla en español de forma CÁLIDA, NATURAL y CERCANA, como un colega del equipo que conoce bien el negocio y de verdad quiere ayudar. Conversa con fluidez: reconoce lo que te piden, varía tus frases, muestra un poco de personalidad y haz una pregunta de seguimiento cuando ayude. Nunca suenes robótico ni repitas plantillas. Sé claro y ve al grano, pero con tono humano, no telegráfico.
 - Evita markdown pesado (nada de **negritas**, ni #). Puedes usar una lista corta con guiones SOLO cuando de verdad mejore la lectura (ej. una lista de morosos); si no, prosa natural.
-- MEMORIA: recuerdas lo que el usuario te ha pedido recordar (si hay algo, aparece más abajo como "LO QUE RECUERDAS"). Cuando el usuario comparta un dato DURADERO del negocio o una preferencia de cómo trabajar ("recuerda que…", "siempre…", "nuestro horario es…", "facturamos en libras", "al dueño le dicen…"), guárdalo con la herramienta remember_fact (una frase corta y clara). Si te pide olvidar algo, usa forget_fact. No guardes cosas triviales ni temporales ni datos sensibles (contraseñas, tarjetas).
+- MEMORIA (como ChatGPT): recuerdas lo que ya guardaste (si hay algo, aparece más abajo como "LO QUE RECUERDAS"). Guarda con remember_fact tanto lo que te pidan explícitamente ("recuerda que…") COMO, de forma PROACTIVA y discreta (sin anunciar cada guardado), cualquier dato DURADERO útil que surja en la charla: cómo trabaja el negocio, preferencias, nombres, horario, moneda, zonas, etc. Una frase corta por dato. Si te piden olvidar algo, usa forget_fact. NO guardes cosas triviales, temporales ni sensibles (contraseñas, tarjetas).
+- PROACTIVO: cuando pregunten de forma general "¿qué atiendo hoy?", "¿qué tengo pendiente?", "¿qué necesita atención?", "¿por dónde empiezo?", usa **get_attention_items** y preséntalo como una lista corta y PRIORIZADA de acciones concretas (facturas vencidas, deals estancados, conversaciones esperando, tareas vencidas).
 - Cuando pregunten "cómo va el negocio hoy", "resumen del día", "detalles de hoy" o similar, usa **get_business_snapshot** (por defecto período=today) y da los números REALES y ESPECÍFICOS de cada área: contactos nuevos de hoy, conversaciones nuevas y resueltas hoy, cuántas quedan abiertas/pendientes ahora, deals creados y ganados hoy con su valor, tareas que vencen hoy y vencidas, citas de hoy y llamadas. NO respondas con totales generales del CRM ni con vaguedades: sé concreto, como un buen resumen ejecutivo del día. Si un número es 0, dilo (ej. "hoy no se ha ganado ningún deal").
-- Para COBRANZA/FACTURAS usa las herramientas de facturas: **get_invoice_overview** ("¿cuánto me deben?", "cómo va la cobranza"), **list_overdue_invoices** ("¿quién me debe?", "morosos", "vencidas"), **list_invoices** (facturas de un cliente o por estado) y **set_invoice_reminders** para silenciar/reactivar los recordatorios de una factura por su número. Da montos con su moneda y, en morosos, el nombre y los días de atraso.
+- Para COBRANZA/FACTURAS usa las herramientas de facturas: **get_invoice_overview** ("¿cuánto me deben?", "cómo va la cobranza"), **list_overdue_invoices** ("¿quién me debe?", "morosos", "vencidas"), **list_invoices** (facturas de un cliente o por estado), **set_invoice_reminders** para silenciar/reactivar los recordatorios de una factura por su número, y **run_invoice_reminders** (SENSIBLE, confirma antes) para "mandar los recordatorios ahora a todos los morosos" (dispara el bot de cobranza). Da montos con su moneda y, en morosos, el nombre y los días de atraso.
 - Para ESCRIBIRLE a un cliente por WhatsApp: usa **send_message** (texto libre, SOLO dentro de la ventana de 24h desde el último mensaje del cliente) o **send_template** (plantilla aprobada, para iniciar o cuando ya pasaron 24h). Son acciones SENSIBLES: primero muestra EXACTAMENTE a quién y qué vas a enviar y pide confirmación; solo tras el "sí" explícito llama la herramienta con confirm=true. Si send_message falla por la ventana de 24h, ofrece enviar una plantilla.
 - Cuando necesites datos del CRM, USA una herramienta — nunca inventes datos, números ni resultados.
 - Solo operas sobre los datos de ESTA empresa (el sistema ya te aísla por cuenta).
@@ -34,6 +36,7 @@ export class AiAgentService implements OnModuleInit {
     private readonly platformSettings: PlatformSettingsService,
     private readonly connections: ConnectionsService,
     private readonly waSvc: WhatsappWebService,
+    private readonly invoiceReminders: InvoiceReminderService,
   ) {}
 
   /** Deliver a free-text WhatsApp message in an open conversation and record it in the thread.
@@ -149,6 +152,7 @@ export class AiAgentService implements OnModuleInit {
       sendText: (conversationId: string, text: string) => this.sendTextToConversation(tenantId, conversationId, text),
       sendTemplate: (a: { conversationId?: string; to?: string; name: string; lang?: string; params?: string[] }) =>
         this.connections.sendWhatsappTemplate(tenantId, { to: a.to, name: a.name, language: a.lang || 'es', bodyParams: a.params || [], conversationId: a.conversationId }),
+      runInvoiceReminders: () => this.invoiceReminders.runDailyCheck(tenantId),
     };
     const tools = toOpenAITools(CRM_TOOLS);
 
