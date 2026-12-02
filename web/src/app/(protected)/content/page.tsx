@@ -1175,7 +1175,7 @@ function CampaignModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2 className="modal-title">✨ {en ? 'Generate campaign' : 'Generar campaña'}</h2>
+          <h2 className="modal-title">✨ {en ? 'Generate post series' : 'Generar serie de posts'}</h2>
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1443,7 +1443,7 @@ export default function ContentPage() {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <a className="btn btn-secondary" href="/ai-prompts?category=marketing" style={{ textDecoration: 'none' }}>🤖 {lang === 'en' ? 'Auto agents' : 'Agentes automáticos'}</a>
           <button className="btn btn-secondary" onClick={() => setBrandOpen(true)}>🎨 {lang === 'en' ? 'Brand voice' : 'Voz de marca'}</button>
-          <button className="btn btn-secondary" onClick={() => setCampaignOpen(true)}>✨ {lang === 'en' ? 'Generate campaign' : 'Generar campaña'}</button>
+          <button className="btn btn-secondary" onClick={() => setCampaignOpen(true)}>✨ {lang === 'en' ? 'Generate post series' : 'Generar serie de posts'}</button>
           <button className="btn btn-primary" onClick={openNew}>{i.contentNewPost}</button>
         </div>
       </div>
