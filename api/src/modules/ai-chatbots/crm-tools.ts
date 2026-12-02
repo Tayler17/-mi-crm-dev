@@ -1221,4 +1221,39 @@ export const CRM_TOOLS: ToolDef[] = [
       return { ok: true, invoice: rows[0] };
     },
   },
+  {
+    name: 'remember_fact',
+    description: 'Guarda en la memoria un dato DURADERO del negocio o una preferencia del usuario para recordarlo en futuras conversaciones (ej. "facturamos en libras", "el horario es 9-6", "al dueño le dicen Tay"). NO guardes cosas triviales, temporales ni sensibles (contraseñas, tarjetas).',
+    parameters: { type: 'object', properties: { content: { type: 'string', description: 'El dato a recordar, en una frase corta y clara.' } }, required: ['content'] },
+    handler: async (ctx, args) => {
+      const content = String(args.content ?? '').trim();
+      if (!content) return { ok: false, error: 'Falta el contenido a recordar' };
+      if (content.length > 500) return { ok: false, error: 'Demasiado largo; resúmelo en una frase.' };
+      const [dup] = await ctx.db.query(`SELECT id FROM assistant_memories WHERE tenant_id=$1 AND lower(content)=lower($2) LIMIT 1`, [ctx.tenantId, content]).catch(() => []);
+      if (dup) return { ok: true, already: true, content };
+      await ctx.db.query(`INSERT INTO assistant_memories (tenant_id, content) VALUES ($1,$2)`, [ctx.tenantId, content]);
+      return { ok: true, saved: content };
+    },
+  },
+  {
+    name: 'list_memories',
+    description: 'Lista lo que has guardado en la memoria sobre este negocio. Úsalo si preguntan "¿qué recuerdas?".',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: async (ctx) => {
+      const rows = await ctx.db.query(`SELECT id, content, created_at FROM assistant_memories WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100`, [ctx.tenantId]).catch(() => []);
+      return { ok: true, count: rows.length, memories: rows };
+    },
+  },
+  {
+    name: 'forget_fact',
+    description: 'Olvida (borra) datos de la memoria que coincidan con un texto. Úsalo cuando el usuario diga "olvida que…" o "borra lo de…".',
+    parameters: { type: 'object', properties: { match: { type: 'string', description: 'Texto del recuerdo a olvidar' } }, required: ['match'] },
+    handler: async (ctx, args) => {
+      const m = String(args.match ?? '').trim();
+      if (!m) return { ok: false, error: 'Falta indicar qué olvidar' };
+      const res: any = await ctx.db.query(`DELETE FROM assistant_memories WHERE tenant_id=$1 AND content ILIKE $2 RETURNING content`, [ctx.tenantId, `%${m}%`]);
+      const rows = Array.isArray(res?.[0]) ? res[0] : res; // TypeORM pg: DELETE…RETURNING → [rows,count]
+      return { ok: true, forgotten: rows?.length ?? 0 };
+    },
+  },
 ];
