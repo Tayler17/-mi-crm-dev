@@ -2172,6 +2172,15 @@ export const updateContentPost = (id: string, data: Partial<ContentPost>) =>
 
 export const deleteContentPost = (id: string) => apiDelete(`/content/${id}`);
 
+// Brand voice — fed into every AI content generation.
+export interface BrandProfile {
+  business_name?: string | null; description?: string | null; audience?: string | null; tone?: string | null;
+  keywords?: string | null; avoid?: string | null; language?: string | null; emoji_level?: string | null; cta_default?: string | null;
+  updated_at?: string | null;
+}
+export const getBrandProfile = () => apiGet<BrandProfile | null>('/content/brand-profile');
+export const saveBrandProfile = (data: BrandProfile) => apiPost<BrandProfile>('/content/brand-profile', data);
+
 export const generateContentPost = (data: { title: string; channel: string; keywords?: string; tone?: string; promptId?: string }) =>
   apiPost<{ body: string; aiGenerated: boolean; promptName?: string }>('/content/generate', data);
 

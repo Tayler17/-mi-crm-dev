@@ -7,6 +7,7 @@ import {
   deleteContentPost, generateContentPost, generateContentCampaign, uploadContentMedia,
   generateContentImage, getContentImageHistory, getContentImageUsage,
   getAiPrompts, getSettings,
+  getBrandProfile, saveBrandProfile, type BrandProfile,
   API_URL,
 } from '@/lib/api';
 import { useLangCtx } from '@/lib/lang-context';
@@ -1252,6 +1253,83 @@ function CampaignModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
+// ── Brand voice editor ──────────────────────────────────────────────────────
+function BrandVoiceModal({ lang, onClose }: { lang: string; onClose: () => void }) {
+  const en = lang === 'en';
+  const [p, setP] = useState<BrandProfile>({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    getBrandProfile().then((d) => { if (d) setP(d); }).catch(() => {}).finally(() => setLoading(false));
+  }, []);
+
+  const set = (k: keyof BrandProfile, v: string) => { setP((x) => ({ ...x, [k]: v })); setSaved(false); };
+  async function save() {
+    setSaving(true);
+    try { await saveBrandProfile(p); setSaved(true); } catch { alert('Error'); }
+    finally { setSaving(false); }
+  }
+
+  const field = (label: string, k: keyof BrandProfile, placeholder: string, textarea = false) => (
+    <div style={{ marginBottom: 12 }}>
+      <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{label}</label>
+      {textarea
+        ? <textarea className="form-input" rows={2} value={(p[k] as string) || ''} placeholder={placeholder} onChange={(e) => set(k, e.target.value)} style={{ width: '100%', resize: 'vertical' }} />
+        : <input className="form-input" value={(p[k] as string) || ''} placeholder={placeholder} onChange={(e) => set(k, e.target.value)} style={{ width: '100%' }} />}
+    </div>
+  );
+
+  return (
+    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal" style={{ maxWidth: 560, maxHeight: '86vh', display: 'flex', flexDirection: 'column' }}>
+        <div className="modal-header">
+          <h2 className="modal-title">🎨 {en ? 'Brand voice' : 'Voz de marca'}</h2>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14 }}>
+            {en ? 'This feeds EVERY AI content generation so posts sound like your business, not generic.'
+                : 'Esto alimenta TODA la generación de contenido con IA para que el contenido suene a tu negocio, no genérico.'}
+          </p>
+          {loading ? <div style={{ textAlign: 'center', padding: 20, color: 'var(--text-muted)' }}>…</div> : (
+            <>
+              {field(en ? 'Business name' : 'Nombre del negocio', 'business_name', 'ej. TS Couriers')}
+              {field(en ? 'What you do / sell' : 'Qué haces / vendes', 'description', en ? 'e.g. Door-to-door shipping UK→DR' : 'ej. Envíos puerta a puerta UK→Rep. Dominicana', true)}
+              {field(en ? 'Target audience' : 'Público objetivo', 'audience', en ? 'e.g. Dominicans in the UK sending parcels home' : 'ej. Dominicanos en UK que envían paquetes a casa')}
+              {field(en ? 'Voice / tone' : 'Voz / tono', 'tone', en ? 'e.g. warm, trustworthy, close' : 'ej. cercano, confiable, cálido')}
+              {field(en ? 'Topics / keywords to highlight' : 'Temas / palabras a destacar', 'keywords', en ? 'e.g. fast delivery, tracking, fair prices' : 'ej. entrega rápida, rastreo, precios justos', true)}
+              {field(en ? 'Avoid (words/claims)' : 'Evitar (palabras/promesas)', 'avoid', en ? 'e.g. no exaggerated claims' : 'ej. nada de promesas exageradas ni jerga', true)}
+              {field(en ? 'Default call to action' : 'Llamada a la acción típica', 'cta_default', en ? 'e.g. Message us on WhatsApp' : 'ej. Escríbenos al WhatsApp')}
+              <div style={{ display: 'flex', gap: 12 }}>
+                <div style={{ flex: 1 }}>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{en ? 'Language' : 'Idioma'}</label>
+                  <input className="form-input" value={p.language || ''} placeholder="es / en" onChange={(e) => set('language', e.target.value)} style={{ width: '100%' }} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Emojis</label>
+                  <select className="form-input" value={p.emoji_level || 'medium'} onChange={(e) => set('emoji_level', e.target.value)} style={{ width: '100%' }}>
+                    <option value="none">{en ? 'None' : 'Ninguno'}</option>
+                    <option value="low">{en ? 'Few' : 'Pocos'}</option>
+                    <option value="medium">{en ? 'Moderate' : 'Moderado'}</option>
+                    <option value="high">{en ? 'Many' : 'Muchos'}</option>
+                  </select>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+        <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, alignItems: 'center' }}>
+          {saved && <span style={{ fontSize: 12, color: '#16a34a' }}>✓ {en ? 'Saved' : 'Guardado'}</span>}
+          <button className="btn btn-secondary" onClick={onClose}>{en ? 'Close' : 'Cerrar'}</button>
+          <button className="btn btn-primary" disabled={saving || loading} onClick={save}>{saving ? '…' : (en ? 'Save' : 'Guardar')}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ContentPage() {
   const { lang } = useLangCtx();
   const i = APP[lang];
@@ -1287,6 +1365,7 @@ export default function ContentPage() {
   const [editing,   setEditing]   = useState<Partial<ContentPost> | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [campaignOpen, setCampaignOpen] = useState(false);
+  const [brandOpen, setBrandOpen] = useState(false);
   const [deleting,  setDeleting]  = useState<string | null>(null);
   const [duping,    setDuping]    = useState<string | null>(null);
   const [actioning, setActioning] = useState<string | null>(null);
@@ -1363,12 +1442,14 @@ export default function ContentPage() {
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <a className="btn btn-secondary" href="/ai-prompts?category=marketing" style={{ textDecoration: 'none' }}>🤖 {lang === 'en' ? 'Auto agents' : 'Agentes automáticos'}</a>
+          <button className="btn btn-secondary" onClick={() => setBrandOpen(true)}>🎨 {lang === 'en' ? 'Brand voice' : 'Voz de marca'}</button>
           <button className="btn btn-secondary" onClick={() => setCampaignOpen(true)}>✨ {lang === 'en' ? 'Generate campaign' : 'Generar campaña'}</button>
           <button className="btn btn-primary" onClick={openNew}>{i.contentNewPost}</button>
         </div>
       </div>
 
       {campaignOpen && <CampaignModal onClose={() => setCampaignOpen(false)} onDone={() => { setCampaignOpen(false); load(); }} />}
+      {brandOpen && <BrandVoiceModal lang={lang} onClose={() => setBrandOpen(false)} />}
 
       {/* Stats row */}
       <div style={{ display: 'flex', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>

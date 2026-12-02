@@ -26,6 +26,13 @@ export class ContentController {
     return this.svc.findAll(req.user.tenantId, status, channel);
   }
 
+  // ── Brand voice (fed into every AI generation) ─────────────────────────────
+  @Get('brand-profile')
+  getBrand(@Request() req: any) { return this.svc.getBrandProfile(req.user.tenantId); }
+
+  @Post('brand-profile')
+  saveBrand(@Request() req: any, @Body() dto: any) { return this.svc.saveBrandProfile(req.user.tenantId, dto); }
+
   @Post('generate')
   generate(@Request() req: any, @Body() dto: GenerateContentDto) {
     return this.svc.generate(dto, req.user.tenantId);
