@@ -244,7 +244,7 @@ export class AiAgentService implements OnModuleInit {
         const res = await (globalThis as any).fetch('https://api.openai.com/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model, messages: convo, tools, temperature: 0.2 }),
+          body: JSON.stringify({ model, messages: convo, tools, temperature: 0.6 }),
           signal: AbortSignal.timeout(60000),
         });
         const data: any = await res.json();
@@ -291,7 +291,7 @@ export class AiAgentService implements OnModuleInit {
         const res = await (globalThis as any).fetch('https://api.openai.com/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model, messages: convo, tools, temperature: 0.2, stream: true, stream_options: { include_usage: true } }),
+          body: JSON.stringify({ model, messages: convo, tools, temperature: 0.6, stream: true, stream_options: { include_usage: true } }),
           signal: AbortSignal.timeout(120000),
         });
         if (!res.ok || !res.body) {
