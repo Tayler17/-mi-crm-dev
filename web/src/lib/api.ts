@@ -1296,6 +1296,39 @@ export interface AiAgentAction { tool: string; args: unknown; result: unknown }
 export const aiAgentChat = (messages: { role: 'user' | 'assistant'; content: string }[]) =>
   apiPost<{ ok: boolean; error?: string; reply: string; actions: AiAgentAction[] }>('/ai-agent/chat', { messages });
 
+/** Streaming variant: calls the SSE endpoint and invokes callbacks as events arrive. */
+export async function aiAgentChatStream(
+  messages: { role: 'user' | 'assistant'; content: string }[],
+  on: { delta?: (t: string) => void; action?: (tool: string) => void; done?: (actions: AiAgentAction[]) => void; error?: (e: string) => void },
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API_URL}/ai-agent/chat/stream`, {
+    method: 'POST', headers: authHeaders(), body: JSON.stringify({ messages }), signal,
+  });
+  if (!res.ok || !res.body) { on.error?.(`HTTP ${res.status}`); on.done?.([]); return; }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let sep: number;
+    while ((sep = buf.indexOf('\n\n')) >= 0) {
+      const frame = buf.slice(0, sep); buf = buf.slice(sep + 2);
+      const line = frame.split('\n').find((l) => l.startsWith('data:'));
+      if (!line) continue;
+      try {
+        const ev = JSON.parse(line.slice(5).trim());
+        if (ev.type === 'delta') on.delta?.(ev.text);
+        else if (ev.type === 'action') on.action?.(ev.tool);
+        else if (ev.type === 'done') on.done?.(ev.actions || []);
+        else if (ev.type === 'error') on.error?.(ev.error);
+      } catch { /* ignore malformed frame */ }
+    }
+  }
+}
+
 // ── WhatsApp message templates (Cloud API) ──────────────────────────────────────
 export interface WhatsappTemplate {
   id: string;

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { aiAgentChat, type AiAgentAction } from '@/lib/api';
+import { aiAgentChat, aiAgentChatStream, type AiAgentAction } from '@/lib/api';
 import { assistantStorageKey, LEGACY_ASSISTANT_KEY } from '@/lib/assistant-storage';
 import { useLangCtx } from '@/lib/lang-context';
 import { cleanForSpeech } from '@/lib/speech';
@@ -73,19 +73,54 @@ export default function AiAssistantPage() {
     setInterim('');
     setSending(true);
     setError('');
-    try {
-      const r = await aiAgentChat(next.map((m) => ({ role: m.role, content: m.content })));
-      if (r.ok) {
-        setMessages((prev) => [...prev, { role: 'assistant', content: r.reply || '…', actions: r.actions }]);
-        // Speak in voice mode, or in text mode when auto-read is on.
-        if (r.reply && (voiceModeRef.current || autoReadRef.current)) { speak(r.reply); return; }
-      } else {
-        setError(r.error || (en ? 'The assistant failed' : 'El asistente falló'));
+
+    const payload = next.map((m) => ({ role: m.role, content: m.content }));
+
+    // Voice mode / read-aloud need the FULL reply to speak → use the non-streaming call.
+    if (voiceModeRef.current || autoReadRef.current) {
+      try {
+        const r = await aiAgentChat(payload);
+        if (r.ok) {
+          setMessages((prev) => [...prev, { role: 'assistant', content: r.reply || '…', actions: r.actions }]);
+          if (r.reply && (voiceModeRef.current || autoReadRef.current)) { speak(r.reply); return; }
+        } else {
+          setError(r.error || (en ? 'The assistant failed' : 'El asistente falló'));
+          if (voiceModeRef.current) resumeListening();
+        }
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : 'Error');
         if (voiceModeRef.current) resumeListening();
-      }
+      } finally { setSending(false); }
+      return;
+    }
+
+    // Text mode: stream the reply token-by-token (ChatGPT-like).
+    let acc = '';
+    setMessages((prev) => [...prev, { role: 'assistant', content: '', actions: [] }]);
+    const patchLast = (fn: (m: Msg) => Msg) => setMessages((prev) => {
+      const copy = [...prev];
+      const last = copy[copy.length - 1];
+      if (last && last.role === 'assistant') copy[copy.length - 1] = fn(last);
+      return copy;
+    });
+    try {
+      await aiAgentChatStream(payload, {
+        delta: (t) => { acc += t; patchLast((m) => ({ ...m, content: acc })); },
+        action: (tool) => patchLast((m) => ({ ...m, actions: [...(m.actions ?? []), { tool, args: {}, result: {} } as AiAgentAction] })),
+        done: (acts) => { if (acts && acts.length) patchLast((m) => ({ ...m, actions: acts })); },
+        error: (e) => setError(e || (en ? 'The assistant failed' : 'El asistente falló')),
+      });
+      // If nothing streamed and there was an error, drop the empty assistant bubble.
+      if (!acc) setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        return (last && last.role === 'assistant' && !last.content) ? prev.slice(0, -1) : prev;
+      });
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Error');
-      if (voiceModeRef.current) resumeListening();
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        return (last && last.role === 'assistant' && !last.content) ? prev.slice(0, -1) : prev;
+      });
     } finally {
       setSending(false);
     }
@@ -246,7 +281,9 @@ export default function AiAssistantPage() {
                 color: m.role === 'user' ? '#fff' : 'var(--text)',
                 border: m.role === 'user' ? 'none' : '1px solid var(--border)',
               }}>
-                {m.content}
+                {m.content || (m.role === 'assistant'
+                  ? <span style={{ color: 'var(--text-muted)' }}>{en ? 'Thinking…' : 'Pensando…'}</span>
+                  : null)}
                 {m.actions && m.actions.length > 0 && (
                   <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)', fontSize: 11, color: 'var(--text-muted)' }}>
                     {en ? 'Actions:' : 'Acciones:'} {m.actions.map((a) => a.tool).join(', ')}
@@ -263,7 +300,7 @@ export default function AiAssistantPage() {
             </div>
           ))}
 
-          {sending && !voiceMode && (
+          {sending && !voiceMode && messages[messages.length - 1]?.role === 'user' && (
             <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: 12 }}>
               <div style={{ padding: '10px 14px', borderRadius: 12, fontSize: 14, background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}>
                 {en ? 'Thinking…' : 'Pensando…'}

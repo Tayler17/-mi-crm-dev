@@ -28,6 +28,8 @@ export interface ToolContext {
   sendTemplate?: (args: { conversationId?: string; to?: string; name: string; lang?: string; params?: string[] }) => Promise<{ ok: boolean; error?: string }>;
   /** Trigger the invoice payment-reminder bot now (provided by the caller that has it). */
   runInvoiceReminders?: () => Promise<any>;
+  /** Send an email (rendered as an HTML card) to a contact or a raw address (provided by the caller that can send). */
+  sendEmail?: (args: { to?: string; contactId?: string; subject: string; body: string }) => Promise<{ ok: boolean; error?: string; to?: string }>;
 }
 
 export interface ToolDef {
@@ -1327,6 +1329,39 @@ export const CRM_TOOLS: ToolDef[] = [
       }
       if (!to) return { ok: false, error: 'Indica el contacto o el teléfono de destino.' };
       return ctx.sendTemplate({ to, name, lang: String(args.lang || 'es'), params: Array.isArray(args.params) ? args.params.map(String) : [], conversationId });
+    },
+  },
+  {
+    name: 'send_email',
+    description: 'Envía un CORREO ELECTRÓNICO a un cliente (se renderiza como email HTML con tu marca). Útil cuando no hay WhatsApp o para comunicaciones más formales. Acción SENSIBLE: primero muestra a quién (email), el asunto y el cuerpo, y pide confirmación; solo tras el "sí" vuelve a llamar con confirm=true. Requiere SMTP configurado en la plataforma.',
+    parameters: { type: 'object', properties: {
+      contact: { type: 'string', description: 'Nombre/email/teléfono del cliente; se resuelve su correo.' },
+      to: { type: 'string', description: 'Email directo, alternativa a contact.' },
+      subject: { type: 'string', description: 'Asunto del correo.' },
+      body: { type: 'string', description: 'Cuerpo del correo en texto (se formatea en una tarjeta HTML). Usa saltos de línea para párrafos.' },
+      confirm: { type: 'boolean', description: 'true SOLO tras la confirmación explícita del usuario.' },
+    }, required: ['subject', 'body'] },
+    sensitive: true,
+    handler: async (ctx, args) => {
+      if (!ctx.sendEmail) return { ok: false, error: 'El envío de correos no está disponible en este contexto.' };
+      const subject = String(args.subject ?? '').trim();
+      const body = String(args.body ?? '').trim();
+      if (!subject || !body) return { ok: false, error: 'Faltan asunto o cuerpo del correo.' };
+      let to = String(args.to ?? '').trim();
+      let contactId: string | undefined;
+      if (!to) {
+        const cq = String(args.contact ?? '').trim();
+        if (!cq) return { ok: false, error: 'Indica el contacto o el email de destino.' };
+        const [row] = await ctx.db.query(
+          `SELECT id, email FROM contacts WHERE tenant_id=$1 AND (full_name ILIKE $2 OR email ILIKE $2 OR phone ILIKE $2)
+            ORDER BY updated_at DESC LIMIT 1`,
+          [ctx.tenantId, `%${cq}%`],
+        ).catch(() => []);
+        if (!row) return { ok: false, error: `No encontré al contacto "${cq}".` };
+        if (!row.email) return { ok: false, error: `"${cq}" no tiene email registrado.` };
+        contactId = row.id;
+      }
+      return ctx.sendEmail({ to: to || undefined, contactId, subject, body });
     },
   },
   {

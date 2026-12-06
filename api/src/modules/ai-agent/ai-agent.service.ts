@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import * as nodemailer from 'nodemailer';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { ConnectionsService } from '../connections/connections.service';
 import { WhatsappWebService } from '../connections/whatsapp-web.service';
@@ -19,6 +20,7 @@ Reglas:
 - Cuando pregunten "cómo va el negocio hoy", "resumen del día", "detalles de hoy" o similar, usa **get_business_snapshot** (por defecto período=today) y da los números REALES y ESPECÍFICOS de cada área: contactos nuevos de hoy, conversaciones nuevas y resueltas hoy, cuántas quedan abiertas/pendientes ahora, deals creados y ganados hoy con su valor, tareas que vencen hoy y vencidas, citas de hoy y llamadas. NO respondas con totales generales del CRM ni con vaguedades: sé concreto, como un buen resumen ejecutivo del día. Si un número es 0, dilo (ej. "hoy no se ha ganado ningún deal").
 - Para COBRANZA/FACTURAS usa las herramientas de facturas: **get_invoice_overview** ("¿cuánto me deben?", "cómo va la cobranza"), **list_overdue_invoices** ("¿quién me debe?", "morosos", "vencidas"), **list_invoices** (facturas de un cliente o por estado), **set_invoice_reminders** para silenciar/reactivar los recordatorios de una factura por su número, y **run_invoice_reminders** (SENSIBLE, confirma antes) para "mandar los recordatorios ahora a todos los morosos" (dispara el bot de cobranza). Da montos con su moneda y, en morosos, el nombre y los días de atraso.
 - Para ESCRIBIRLE a un cliente por WhatsApp: usa **send_message** (texto libre, SOLO dentro de la ventana de 24h desde el último mensaje del cliente) o **send_template** (plantilla aprobada, para iniciar o cuando ya pasaron 24h). Son acciones SENSIBLES: primero muestra EXACTAMENTE a quién y qué vas a enviar y pide confirmación; solo tras el "sí" explícito llama la herramienta con confirm=true. Si send_message falla por la ventana de 24h, ofrece enviar una plantilla.
+- Para enviar un CORREO a un cliente usa **send_email** (asunto + cuerpo; se envía como email HTML con la marca). Útil cuando no hay WhatsApp o para algo más formal. También es SENSIBLE: muestra destinatario, asunto y cuerpo, pide confirmación, y solo tras el "sí" llama con confirm=true. Requiere SMTP configurado; si no lo hay, dilo.
 - Cuando necesites datos del CRM, USA una herramienta — nunca inventes datos, números ni resultados.
 - Solo operas sobre los datos de ESTA empresa (el sistema ya te aísla por cuenta).
 - **Acciones sensibles** (borrar, lanzar campañas, publicar, o cualquiera marcada como destructiva): NUNCA las ejecutes de golpe. Primero **describe exactamente qué vas a hacer y pide confirmación** ("¿Confirmas que…?"). Solo cuando el usuario diga que sí de forma explícita, vuelve a llamar la herramienta con confirm=true. Si una herramienta responde needs_confirmation, es que faltó ese paso: pregunta y reintenta con confirm=true tras el "sí".
@@ -82,6 +84,60 @@ export class AiAgentService implements OnModuleInit {
     return { ok: true };
   }
 
+  /** Send a plain email (rendered as an HTML card) to a contact or a raw address, via the
+   *  tenant platform's SMTP. Sensitive: the tool gates it behind confirm=true. */
+  private async sendEmail(
+    tenantId: string,
+    args: { to?: string; contactId?: string; subject: string; body: string },
+  ): Promise<{ ok: boolean; error?: string; to?: string }> {
+    let to = (args.to ?? '').trim();
+    let name = '';
+    if (!to && args.contactId) {
+      const [c] = await this.db.query(
+        `SELECT email, full_name FROM contacts WHERE id=$1 AND tenant_id=$2 LIMIT 1`,
+        [args.contactId, tenantId],
+      ).catch(() => []);
+      if (!c) return { ok: false, error: 'Contacto no encontrado.' };
+      to = (c.email ?? '').trim();
+      name = c.full_name ?? '';
+    }
+    if (!to || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+      return { ok: false, error: 'No hay un email válido para enviar (el contacto no tiene correo, o la dirección es inválida).' };
+    }
+    const subject = (args.subject ?? '').trim() || '(sin asunto)';
+    const body = (args.body ?? '').trim();
+    if (!body) return { ok: false, error: 'El cuerpo del correo está vacío.' };
+
+    const smtp = await this.platformSettings.getSMTP().catch(() => null);
+    if (!smtp?.host || smtp.host === 'mailhog') {
+      return { ok: false, error: 'No hay SMTP configurado en la plataforma (Ajustes → Plataforma → Email). No se puede enviar correo todavía.' };
+    }
+    const from = smtp.from || smtp.user || 'noreply@automarkiq.com';
+    const html = this.renderEmailHtml(body, from);
+    try {
+      const transport = nodemailer.createTransport({
+        host: smtp.host, port: smtp.port, secure: smtp.secure,
+        auth: smtp.user ? { user: smtp.user, pass: smtp.password } : undefined,
+      });
+      await transport.sendMail({ from, to, subject, text: body, html });
+    } catch (e: any) {
+      return { ok: false, error: `No se pudo enviar el correo: ${e.message}` };
+    }
+    return { ok: true, to };
+  }
+
+  /** Wrap plain text in a simple, responsive HTML email card. */
+  private renderEmailHtml(raw: string, fromName: string): string {
+    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const paras = raw.split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px;line-height:1.6">${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+    return `<!doctype html><html><body style="margin:0;background:#f4f4f7;padding:24px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+<table role="presentation" width="600" style="max-width:600px;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.08)">
+<tr><td style="padding:28px 32px">${paras}</td></tr>
+<tr><td style="padding:16px 32px;border-top:1px solid #eee;font-size:12px;color:#9ca3af">${esc(fromName)}</td></tr>
+</table></td></tr></table></body></html>`;
+  }
+
   async onModuleInit() {
     // Per-plan Business Assistant toggle + monthly token budget, and a usage meter.
     // Default enabled=true / limit=0 (unlimited) so existing tenants aren't cut off.
@@ -138,14 +194,16 @@ export class AiAgentService implements OnModuleInit {
     ).catch(() => {});
   }
 
-  /** Run one agent turn: LLM + tool-calling loop over the central CRM tool registry. */
-  async chat(tenantId: string, role: string | undefined, history: ChatMessage[]) {
-    const { apiKey, model } = await this.platformSettings.getAI();
-    if (!apiKey) return { ok: false, error: 'No hay una API key de IA configurada en la plataforma (Ajustes → IA).', reply: '', actions: [] };
+  private readonly MAX_STEPS = 12; // tool-calling rounds per turn (was 6) — allows longer multi-step tasks
 
-    // Plan gate: assistant enabled + monthly token budget not exceeded.
+  /** Shared setup for a turn: plan gate, context (closures), tools, and the conversation
+   *  seeded with the system prompt, current date, saved memory (wide) and recent history. */
+  private async prepare(tenantId: string, role: string | undefined, history: ChatMessage[]) {
+    const { apiKey, model } = await this.platformSettings.getAI();
+    if (!apiKey) return { ok: false as const, error: 'No hay una API key de IA configurada en la plataforma (Ajustes → IA).' };
+
     const gate = await this.checkAccess(tenantId);
-    if (!gate.ok) return { ok: false, error: gate.error, reply: '', actions: [] };
+    if (!gate.ok) return { ok: false as const, error: gate.error! };
 
     const ctx = {
       db: this.db, tenantId, role,
@@ -153,36 +211,44 @@ export class AiAgentService implements OnModuleInit {
       sendTemplate: (a: { conversationId?: string; to?: string; name: string; lang?: string; params?: string[] }) =>
         this.connections.sendWhatsappTemplate(tenantId, { to: a.to, name: a.name, language: a.lang || 'es', bodyParams: a.params || [], conversationId: a.conversationId }),
       runInvoiceReminders: () => this.invoiceReminders.runDailyCheck(tenantId),
+      sendEmail: (a: { to?: string; contactId?: string; subject: string; body: string }) => this.sendEmail(tenantId, a),
     };
     const tools = toOpenAITools(CRM_TOOLS);
 
-    // Keep only user/assistant turns from the client; we add the system prompt ourselves.
     const now = new Date();
     const dateNote = `FECHA Y HORA ACTUAL: ${now.toISOString().slice(0, 16).replace('T', ' ')} UTC (${now.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}). Usa SIEMPRE esta fecha para "hoy", "ayer", "esta semana", etc. Para listar contactos/conversaciones "de hoy" usa la herramienta correspondiente con period="today" (el filtro de fecha lo hace la base de datos).`;
-    // Inject saved memory so the assistant "remembers" like ChatGPT.
+    // Inject saved memory — WIDE (up to 300 facts) so the assistant "remembers" the business deeply.
     const mems = await this.db.query(
-      `SELECT content FROM assistant_memories WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 40`,
+      `SELECT content FROM assistant_memories WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 300`,
       [tenantId],
     ).catch(() => []);
     const memNote = mems.length
       ? `\n\nLO QUE RECUERDAS DE ESTE NEGOCIO (memoria guardada, úsala con naturalidad):\n${mems.map((m: any) => `- ${m.content}`).join('\n')}`
       : '';
     const convo: any[] = [{ role: 'system', content: `${SYSTEM_PROMPT}\n\n${dateNote}${memNote}` }];
-    for (const m of history.slice(-20)) {
+    for (const m of history.slice(-40)) { // keep a long thread so it doesn't lose context
       if (m.role === 'user' || m.role === 'assistant') convo.push({ role: m.role, content: String(m.content ?? '') });
     }
+    return { ok: true as const, apiKey, model: model || 'gpt-4o', ctx, tools, convo };
+  }
+
+  /** Run one agent turn: LLM + tool-calling loop over the central CRM tool registry. (non-streaming) */
+  async chat(tenantId: string, role: string | undefined, history: ChatMessage[]) {
+    const prep = await this.prepare(tenantId, role, history);
+    if (!prep.ok) return { ok: false, error: prep.error, reply: '', actions: [] };
+    const { apiKey, model, ctx, tools, convo } = prep;
 
     const actions: { tool: string; args: any; result: any }[] = [];
     try {
-      for (let step = 0; step < 6; step++) {
+      for (let step = 0; step < this.MAX_STEPS; step++) {
         const res = await (globalThis as any).fetch('https://api.openai.com/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: model || 'gpt-4o', messages: convo, tools, temperature: 0.2 }),
-          signal: AbortSignal.timeout(45000),
+          body: JSON.stringify({ model, messages: convo, tools, temperature: 0.2 }),
+          signal: AbortSignal.timeout(60000),
         });
         const data: any = await res.json();
-        await this.addUsage(tenantId, data?.usage?.total_tokens ?? 0); // meter tokens per tenant/month
+        await this.addUsage(tenantId, data?.usage?.total_tokens ?? 0);
         if (data?.error) return { ok: false, error: `IA: ${data.error.message}`, reply: '', actions };
         const msg = data?.choices?.[0]?.message;
         if (!msg) return { ok: false, error: 'La IA no devolvió respuesta.', reply: '', actions };
@@ -196,7 +262,7 @@ export class AiAgentService implements OnModuleInit {
             actions.push({ tool: tc.function?.name, args, result });
             convo.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result).slice(0, 4000) });
           }
-          continue; // let the model read the tool results and continue
+          continue;
         }
         return { ok: true, reply: msg.content ?? '', actions };
       }
@@ -204,6 +270,112 @@ export class AiAgentService implements OnModuleInit {
     } catch (e: any) {
       this.logger.warn(`[ai-agent] chat failed for tenant ${tenantId}: ${e.message}`);
       return { ok: false, error: e.message, reply: '', actions };
+    }
+  }
+
+  /** Streaming turn (ChatGPT-like): emits text deltas as they arrive, plus tool/action and
+   *  done/error events. `emit` is called by the controller to write SSE frames. */
+  async chatStream(
+    tenantId: string,
+    role: string | undefined,
+    history: ChatMessage[],
+    emit: (event: { type: string; [k: string]: any }) => void,
+  ): Promise<void> {
+    const prep = await this.prepare(tenantId, role, history);
+    if (!prep.ok) { emit({ type: 'error', error: prep.error }); emit({ type: 'done', actions: [] }); return; }
+    const { apiKey, model, ctx, tools, convo } = prep;
+
+    const actions: { tool: string; args: any; result: any }[] = [];
+    try {
+      for (let step = 0; step < this.MAX_STEPS; step++) {
+        const res = await (globalThis as any).fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, messages: convo, tools, temperature: 0.2, stream: true, stream_options: { include_usage: true } }),
+          signal: AbortSignal.timeout(120000),
+        });
+        if (!res.ok || !res.body) {
+          const errTxt = await res.text().catch(() => '');
+          emit({ type: 'error', error: `IA: ${errTxt || res.status}` });
+          break;
+        }
+
+        // Accumulate the streamed assistant message (content + tool_calls) for this step.
+        let content = '';
+        const toolCalls: { id: string; name: string; args: string }[] = [];
+        let finishReason = '';
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let streamErr = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let nl: number;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (payload === '[DONE]') continue;
+            let chunk: any;
+            try { chunk = JSON.parse(payload); } catch { continue; }
+            if (chunk.error) { streamErr = chunk.error.message || 'error de IA'; continue; }
+            if (chunk.usage?.total_tokens) await this.addUsage(tenantId, chunk.usage.total_tokens);
+            const choice = chunk.choices?.[0];
+            if (!choice) continue;
+            if (choice.finish_reason) finishReason = choice.finish_reason;
+            const delta = choice.delta;
+            if (!delta) continue;
+            if (typeof delta.content === 'string' && delta.content) {
+              content += delta.content;
+              emit({ type: 'delta', text: delta.content });
+            }
+            if (Array.isArray(delta.tool_calls)) {
+              for (const tc of delta.tool_calls) {
+                const idx = tc.index ?? 0;
+                if (!toolCalls[idx]) toolCalls[idx] = { id: '', name: '', args: '' };
+                if (tc.id) toolCalls[idx].id = tc.id;
+                if (tc.function?.name) toolCalls[idx].name = tc.function.name;
+                if (tc.function?.arguments) toolCalls[idx].args += tc.function.arguments;
+              }
+            }
+          }
+        }
+
+        if (streamErr) { emit({ type: 'error', error: `IA: ${streamErr}` }); break; }
+
+        const pending = toolCalls.filter(Boolean);
+        if (finishReason === 'tool_calls' && pending.length) {
+          // Rebuild the assistant message with its tool_calls, then run them.
+          convo.push({
+            role: 'assistant',
+            content: content || null,
+            tool_calls: pending.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: t.args } })),
+          });
+          for (const t of pending) {
+            let args: any = {};
+            try { args = JSON.parse(t.args || '{}'); } catch {}
+            const result = await runTool(CRM_TOOLS, t.name, ctx, args);
+            actions.push({ tool: t.name, args, result });
+            emit({ type: 'action', tool: t.name });
+            convo.push({ role: 'tool', tool_call_id: t.id, content: JSON.stringify(result).slice(0, 4000) });
+          }
+          continue; // loop again so the model reads results and keeps going
+        }
+
+        // No tool calls → this was the final answer.
+        emit({ type: 'done', actions });
+        return;
+      }
+      emit({ type: 'delta', text: '\n\n(Hice varias acciones seguidas; dime si quieres que continúe.)' });
+      emit({ type: 'done', actions });
+    } catch (e: any) {
+      this.logger.warn(`[ai-agent] chatStream failed for tenant ${tenantId}: ${e.message}`);
+      emit({ type: 'error', error: e.message });
+      emit({ type: 'done', actions });
     }
   }
 }
