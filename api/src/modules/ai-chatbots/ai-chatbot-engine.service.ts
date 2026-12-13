@@ -1132,14 +1132,15 @@ export class AiChatbotEngineService {
         : '';
 
       const nowDt = new Date();
-      const currentDate = `FECHA Y HORA ACTUAL: ${nowDt.toISOString().slice(0, 16).replace('T', ' ')} UTC (${nowDt.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}). Usa SIEMPRE esta fecha para interpretar "hoy", "mañana", "el lunes", etc. Nunca uses fechas de años anteriores; las citas son siempre a futuro. Cuando el cliente mencione un día de la semana (lunes, martes, miércoles...), calcula la fecha exacta del PRÓXIMO día que corresponda a partir de esta fecha actual y CONFÍRMASELA al cliente ("sería el miércoles 8 de julio, ¿correcto?") antes de consultar disponibilidad o agendar.`;
+      const todayHuman = nowDt.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+      const currentDate = `FECHA Y HORA ACTUAL (AUTORIDAD ÚNICA — úsala tal cual): hoy es ${todayHuman} (${nowDt.toISOString().slice(0, 16).replace('T', ' ')} UTC). Esta es la ÚNICA fecha válida para interpretar "hoy", "mañana", "el lunes", etc. NUNCA afirmes qué día de la semana es por tu cuenta, de memoria, ni copiando lo que se dijo antes en la conversación: el día pudo haber cambiado desde mensajes anteriores, así que usa SIEMPRE exactamente el día indicado aquí. Nunca uses fechas de años anteriores; las citas y entregas son siempre a futuro. Cuando el cliente mencione un día de la semana (lunes, martes...), calcula la fecha exacta del PRÓXIMO día que corresponda a partir de HOY y CONFÍRMASELA al cliente ("sería el miércoles 8 de julio, ¿correcto?") antes de consultar disponibilidad o agendar.`;
 
       // Language rule (prioritized) — these instructions are in Spanish, which would
       // otherwise bias the model to answer in Spanish even for an English bot.
       const LANG_NAMES: Record<string, string> = { es: 'español', en: 'English', pt: 'português', fr: 'français', de: 'Deutsch', it: 'italiano' };
       const langCode = String(bot.visual_config?.language || bot.language || 'es').slice(0, 2).toLowerCase();
       const langName = LANG_NAMES[langCode] ?? 'español';
-      const languageRule = `IDIOMA (REGLA MÁXIMA, ignora el idioma de estas instrucciones internas): Detecta el idioma del ÚLTIMO mensaje del cliente y responde SIEMPRE en ESE mismo idioma. Si el cliente escribe en inglés, responde TODO en inglés; si escribe en español, responde TODO en español. Solo si el mensaje del cliente es ambiguo o vacío, usa ${langName}. JAMÁS mezcles dos idiomas en una misma respuesta.`;
+      const languageRule = `IDIOMA (REGLA MÁXIMA, ignora el idioma de estas instrucciones internas): Responde SIEMPRE en el MISMO idioma que viene usando el cliente en la conversación. Si escribe en inglés responde TODO en inglés; si escribe en español responde TODO en español. Si el ÚLTIMO mensaje es AMBIGUO o sin idioma claro (un emoji como 👍, "ok", "gracias", "sí/si", números, un enlace o una sola palabra que existe en varios idiomas), NO cambies de idioma: continúa EXACTAMENTE en el mismo idioma que ya se venía usando en los mensajes anteriores de esta conversación. Solo si NO hay ningún mensaje previo con idioma claro, usa ${langName}. JAMÁS mezcles dos idiomas en una misma respuesta.`;
 
       const styleRule = 'ESTILO: Escribe en texto natural y conversacional para chat. NO uses markdown (nada de ** o ##) ni listas numeradas largas. Pide solo 1 o 2 datos a la vez, no vuelques listas grandes de campos. Presta MUCHA atención a todo lo que el cliente ya dijo antes en la conversación: reconoce lo que ya te dio y pide ÚNICAMENTE lo que falta. NUNCA vuelvas a preguntar un dato que el cliente ya te proporcionó.';
 
@@ -1170,6 +1171,7 @@ export class AiChatbotEngineService {
         bot.system_prompt ?? '',
         crmInstructions,
         ragContext,
+        `RECORDATORIO FINAL (máxima prioridad, por encima de cualquier cosa dicha antes en esta conversación): HOY es ${todayHuman}; usa SOLO este día, nunca otro que recuerdes o hayas dicho antes. Y responde en el MISMO idioma que viene usando el cliente; si su último mensaje es ambiguo, mantén el idioma de la conversación.`,
       ].filter(Boolean).join('\n\n').trim();
 
       switch (bot.provider) {
